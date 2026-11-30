@@ -151,3 +151,45 @@ test("un pase de liderazgo no cuenta como tiempo sin líder ni como detección d
   assert.equal(measure("sin_lider_s", r, { from: 1000, to: 4000, flight: "LAB-12345-1" }).valor, null);
   assert.equal(measure("deteccion_raft_s", r, { from: 1000, to: 4000 }).valor, null);
 });
+
+// El paso que precede a la medida se completa con el `membership` del
+// reemplazo, que la app emite antes de que el pod termine su /ready: la
+// medida se tomaba ~2 s antes de que el pod estuviera listo y el experimento
+// reemplazo-de-copia se quedaba sin su medida principal. Ahora avisa que
+// "todavía" no, y el paso de medir espera (ver experiment.js).
+test("reemplazo_pod_s avisa 'todavía' cuando el reemplazo no está listo aún", () => {
+  resetSeq();
+  const r = createRecorder();
+  const parado = { "3.2": { ready: false, phase: "exited", ip: null, erlang_node: null } };
+
+  r.push(cluster({ lab_at: 1000 }));
+  // Se va el pod: quedan 2 de 3 principales listos
+  r.push(cluster({ lab_at: 2000, podOverrides: parado }));
+  // El reemplazo ya está, pero todavía no se declaró listo
+  r.push(cluster({ lab_at: 3000, podOverrides: { "3.2": { ready: false, waiting: "repairs" } } }));
+
+  const aun = measure("reemplazo_pod_s", r, { from: 1000, to: 3000 });
+  assert.equal(aun.valor, null);
+  assert.equal(aun.todavia, true, "es un 'falta un instante', no un 'no se puede'");
+  assert.match(aun.texto, /todavía no está listo/);
+
+  // Un instante después el pod se declara listo y la medida sale
+  r.push(cluster({ lab_at: 4000 }));
+  const listo = measure("reemplazo_pod_s", r, { from: 1000, to: 4000 });
+  assert.equal(listo.valor, 2);
+  assert.ok(!listo.todavia);
+  assert.match(listo.texto, /hasta tener 3 pods listos otra vez/);
+});
+
+// Lo que no se va a poder medir nunca no lleva la marca: el paso no espera
+test("una medida que no se puede tomar no pide esperar", () => {
+  resetSeq();
+  const r = createRecorder();
+  r.push(cluster({ lab_at: 1000 }));
+  r.push(cluster({ lab_at: 2000 }));
+
+  const sin = measure("reemplazo_pod_s", r, { from: 1000, to: 2000 });
+  assert.equal(sin.valor, null);
+  assert.ok(!sin.todavia);
+  assert.match(sin.texto, /no se fue ningún pod/);
+});

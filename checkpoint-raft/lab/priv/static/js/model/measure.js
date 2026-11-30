@@ -9,7 +9,11 @@ import { leadersOf } from "./derive.js";
 import { nodeShort } from "./names.js";
 
 const s1 = (ms) => (ms / 1000).toFixed(1).replace(".", ",");
-const none = (why) => ({ valor: null, texto: `no se pudo medir: ${why}` });
+// `todavia: true` marca lo que puede medirse en un rato (falta que pase algo
+// que está por pasar), para distinguirlo de lo que no se va a poder medir
+// nunca. El paso de medir espera un poco cuando hay alguna así: ver
+// ESPERA_MEDIDA_MS en experiment.js.
+const none = (why, todavia = false) => ({ valor: null, texto: `no se pudo medir: ${why}`, todavia });
 const firstAfter = (events, t, pred) => events.find((e) => e.lab_at >= t && pred(e));
 const isAction = (e, actions) => e.type === "chaos" && e.data?.status === "empezó" && (!actions || actions.includes(e.data.action));
 // Un líder nuevo por un pase de liderazgo (rebalanceo, o un nodo que se apaga) no es una caída ni una detección
@@ -110,8 +114,13 @@ const MEASURES = {
     if (!start) return none("no se fue ningún pod en la ventana");
     const readyAt = (t) => (rec.stateAt(t)?.topology?.pods ?? []).filter((p) => p.site === "principal" && p.ready && !p.terminating).length;
     const before = readyAt(start.lab_at - 1);
+    // El paso anterior se completa con el `membership` del reemplazo, que la
+    // app emite antes de que el pod termine su /ready (el lab lo retiene
+    // mientras repara sus vuelos): en kind el pod se declara listo ~2 s
+    // después. Es un "todavía no", no un "no se puede": el paso de medir
+    // espera un poco antes de darlo por vacío.
     const back = rec.statesBetween(start.lab_at, to).find((s) => readyAt(s.lab_at) >= before);
-    if (!back) return none("el reemplazo todavía no está listo");
+    if (!back) return none("el reemplazo todavía no está listo", true);
     return { valor: (back.lab_at - start.lab_at) / 1000, texto: `${s1(back.lab_at - start.lab_at)} s hasta tener ${before} pods listos otra vez` };
   },
 

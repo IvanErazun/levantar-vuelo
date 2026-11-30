@@ -165,3 +165,55 @@ test("apagar el autoescalado se arregla solo al empezar (auto) y tiene su botón
   assert.equal(carga.auto, false);
   assert.equal(carga.boton, "Parar la carga");
 });
+
+// Issue #7: el paso de medir corría una sola vez, justo cuando se completaba
+// el paso anterior, y en reemplazo-de-copia eso cae ~2 s antes de que el pod
+// de reemplazo se declare listo. La medida principal del experimento salía
+// vacía. Ahora el paso espera mientras la medida avise que le falta un
+// instante, y mide de nuevo.
+test("el paso de medir espera a una medida que avisa 'todavía' y después mide", () => {
+  resetSeq();
+  const r = createRecorder();
+  const def = { id: "prueba", titulo: "prueba", pasos: [{ texto: "Resultado", medir: ["reemplazo_pod_s"] }] };
+  const parado = { "3.2": { ready: false, phase: "exited", ip: null, erlang_node: null } };
+
+  r.push(cluster({ lab_at: 1000 }));
+  r.push(cluster({ lab_at: 2000, podOverrides: parado }));
+  r.push(cluster({ lab_at: 3000, podOverrides: { "3.2": { ready: false, waiting: "repairs" } } }));
+
+  let run = start(def, { now: 1000 });
+
+  // El reemplazo todavía no está listo: el paso no se cierra con la medida vacía
+  run = tick(run, r, 3000);
+  assert.equal(run.steps[0].status, "corriendo");
+  assert.equal(run.measures, null);
+
+  // Se declara listo y el próximo tick ya mide
+  r.push(cluster({ lab_at: 4000 }));
+  run = tick(run, r, 4000);
+  assert.equal(run.steps[0].status, "listo");
+  assert.equal(run.measures[0].nombre, "reemplazo_pod_s");
+  assert.equal(run.measures[0].valor, 2);
+  assert.ok(finished(run));
+});
+
+// Y no se queda colgado: pasado el techo informa lo que haya
+test("el paso de medir no espera para siempre", () => {
+  resetSeq();
+  const r = createRecorder();
+  const def = { id: "prueba", titulo: "prueba", pasos: [{ texto: "Resultado", medir: ["reemplazo_pod_s"] }] };
+  const parado = { "3.2": { ready: false, phase: "exited", ip: null, erlang_node: null } };
+
+  r.push(cluster({ lab_at: 1000 }));
+  r.push(cluster({ lab_at: 2000, podOverrides: parado }));
+
+  let run = start(def, { now: 1000 });
+  run = tick(run, r, 3000);
+  assert.equal(run.steps[0].status, "corriendo");
+
+  // 11 s después (el techo son 10 s) cierra el paso con la medida vacía
+  run = tick(run, r, 12_000);
+  assert.equal(run.steps[0].status, "listo");
+  assert.equal(run.measures[0].valor, null);
+  assert.match(run.measures[0].texto, /todavía no está listo/);
+});

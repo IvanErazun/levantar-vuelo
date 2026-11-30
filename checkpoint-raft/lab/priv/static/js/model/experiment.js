@@ -7,6 +7,12 @@
 
 import { measure } from "./measure.js";
 
+// Cuánto espera el paso de medir cuando una medida avisa que le falta un
+// instante (`todavia`): en kind el pod de reemplazo se declara listo ~2 s
+// después de que se completa el paso anterior. Pasado este techo se informa
+// lo que haya, para no dejar el experimento colgado.
+const ESPERA_MEDIDA_MS = 10_000;
+
 /** Reemplaza {vuelo} (y otras variables) en textos y parámetros. */
 export function fill(x, vars) {
   if (typeof x === "string") return x.replace(/\{(\w+)\}/g, (m, k) => (vars[k] != null ? vars[k] : m));
@@ -106,10 +112,25 @@ export function tick(run, rec, now, { history = null } = {}) {
         r = advance(update(r, i, { status: "no-paso", doneAt: now, note: "No pasó lo esperado: encontraste algo." }));
       } else break;
     } else if (s.medir) {
+      // El paso arranca su reloj: lo necesita la espera de abajo
+      if (st.status === "pendiente") {
+        const prev = i > 0 ? r.steps[i - 1].doneAt : null;
+        r = update(r, i, { status: "corriendo", startedAt: prev ?? r.startedAt ?? now });
+        st = r.steps[i];
+      }
+
       const measures = s.medir.map((m) => {
         const spec = typeof m === "string" ? { medida: m } : m;
         return { nombre: spec.medida, ...measure(spec.medida, rec, { from: r.startedAt, to: now, flight: spec.flight ?? r.vars.vuelo, history }) };
       });
+
+      // Una medida marcada `todavia` es un "falta un instante", no un "no se
+      // puede": en reemplazo-de-copia el paso anterior se completa con el
+      // `membership` del reemplazo, que llega ~2 s antes de que el pod esté
+      // listo, y la medida principal del experimento salía vacía por esos
+      // 2 s. Se espera hasta ESPERA_MEDIDA_MS y se mide de nuevo en el
+      // próximo tick; pasado el techo, se informa lo que haya.
+      if (measures.some((x) => x.todavia) && now - st.startedAt < ESPERA_MEDIDA_MS) break;
       const c = r.def.cumple;
       const val = c && measures.find((x) => x.nombre === c.medida)?.valor;
       const cumple = !c || val == null ? null
