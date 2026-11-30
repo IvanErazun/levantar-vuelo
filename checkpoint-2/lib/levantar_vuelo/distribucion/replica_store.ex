@@ -178,6 +178,17 @@ defmodule LevantarVuelo.ReplicaStore do
   def handle_call({:put, flight_id, {epoch, _version} = stamp, flight}, _from, state) do
     copies = state.copies
 
+    # Que llegue una copia de este vuelo es prueba de que alguien lo está
+    # atendiendo: hay un primario vivo escribiendo. Borra el plazo del
+    # huérfano, incluso si la copia no se aplica (repetida, o rechazada por
+    # fencing: ahí el vuelo existe igual, con un primario más nuevo).
+    #
+    # Es la única prueba de vida que le llega a un nodo cuando el vuelo se
+    # recupera en OTRO nodo: el `note_attended/1` del FlightServer es local.
+    # Sin esto el plazo sigue corriendo acá para siempre y, pasado el plazo,
+    # el próximo failover de ese vuelo se contesta 404 en vez de 503.
+    state = forget_unattended(state, flight_id)
+
     case copies do
       # Ya vio un primario más nuevo para este vuelo: rechaza (fencing)
       %{^flight_id => {{seen_epoch, _}, _}} when epoch < seen_epoch ->
@@ -245,7 +256,7 @@ defmodule LevantarVuelo.ReplicaStore do
 
   # El vuelo volvió a tener proceso: se borra el plazo.
   def handle_call({:note_attended, flight_id}, _from, state) do
-    {:reply, :ok, %{state | unattended: Map.delete(state.unattended, flight_id)}}
+    {:reply, :ok, forget_unattended(state, flight_id)}
   end
 
   def handle_call({:backdate_unattended, flight_id, ms}, _from, state) do
@@ -267,6 +278,10 @@ defmodule LevantarVuelo.ReplicaStore do
 
   defp expired?(since, now) do
     if now - since >= grace_ms(), do: :expired, else: :within
+  end
+
+  defp forget_unattended(state, flight_id) do
+    %{state | unattended: Map.delete(state.unattended, flight_id)}
   end
 
   defp grace_ms do

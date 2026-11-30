@@ -244,7 +244,7 @@ La conexión queda abierta. Cada 15 s sin avisos llega un comentario `: ping`.
 | Código | Cuándo |
 |---|---|
 | 400 | Body inválido (falta un campo, fecha mal escrita, asiento desconocido) |
-| 404 | El vuelo no existe, o es un vuelo huérfano (su nodo se cayó antes de que el cluster se enterara y nadie lo reinicia) y ya pasaron 10 s desde el primer pedido. Ver [Tradeoffs](docs/tradeoffs.md) |
+| 404 | El vuelo no existe. También un vuelo que tiene copias pero ningún proceso y al que el `ReplicaKeeper` no logró revivir en 10 s; en la práctica el revive entra a los 5 s, así que el cliente solo ve 503. Ver [Tradeoffs](docs/tradeoffs.md) |
 | 409 | El vuelo ya existe, o no hay asientos |
 | 410 | El vuelo está cerrado |
 | 422 | Error de negocio (por ejemplo, otro pedido sobre una reserva ya confirmada) |

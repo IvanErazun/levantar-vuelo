@@ -136,4 +136,37 @@ defmodule LevantarVuelo.ReplicaStoreTest do
     assert ReplicaStore.note_unattended(id) == :none
     assert ReplicaStore.unattended?(id) == false
   end
+
+  # El caso de verdad es multi-nodo: el vuelo se recupera en OTRO nodo, así que
+  # a este nodo no le llega ningún note_attended/1 (esa llamada es local, la
+  # hace el FlightServer en el nodo donde arranca). Lo único que le llega es la
+  # copia del primario nuevo, y esa escritura es prueba de que el vuelo está
+  # atendido: tiene que borrar el plazo.
+  #
+  # Sin esto el plazo queda corriendo para siempre en este nodo y, pasado el
+  # plazo, el próximo failover de ese vuelo se contesta 404 ("no existe") en
+  # lugar de 503, por un vuelo que existe y está volviendo.
+  test "la copia de un primario nuevo borra el plazo", %{id: id, nodes: nodes} do
+    {:ok, _} = ReplicaStore.replicate(nodes, id, {1, 1}, :v1)
+    ReplicaStore.note_unattended(id)
+    ReplicaStore.backdate_unattended(id, 60_000)
+    assert ReplicaStore.unattended?(id) == true
+
+    # Lo que hace recover/1 del primario nuevo: reclama el vuelo con época + 1
+    {:ok, _} = ReplicaStore.replicate(nodes, id, {2, 1}, :v1)
+
+    assert ReplicaStore.unattended?(id) == false
+    assert ReplicaStore.note_unattended(id) == :within
+  end
+
+  # Una escritura común del primario (una reserva) también es prueba de vida
+  test "una escritura del primario borra el plazo", %{id: id, nodes: nodes} do
+    {:ok, _} = ReplicaStore.replicate(nodes, id, {1, 1}, :v1)
+    ReplicaStore.note_unattended(id)
+    ReplicaStore.backdate_unattended(id, 60_000)
+
+    {:ok, _} = ReplicaStore.replicate(nodes, id, {1, 2}, :v2)
+
+    assert ReplicaStore.unattended?(id) == false
+  end
 end

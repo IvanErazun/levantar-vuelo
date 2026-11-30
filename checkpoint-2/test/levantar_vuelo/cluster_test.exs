@@ -153,15 +153,24 @@ defmodule LevantarVuelo.ClusterTest do
 
     # Lo que recibió es lo último confirmado: las dos compras están (la segunda
     # se hizo con 2 nodos, después de la caída), con la versión 3.
-    {stamp, copy} =
+    #
+    # La época no se fija: el reinicio del nodo cambia la membresía de Horde y
+    # eso puede bajar el proceso del vuelo, que el keeper revive (y revivir
+    # sube la época, como cualquier failover). Lo que importa es que no se
+    # perdió nada: misma versión y las dos compras.
+    {{_epoch, version}, copy} =
       TestCluster.call(revived, LevantarVuelo.ReplicaStore, :copies, []) |> Map.fetch!(id)
 
-    assert stamp == {1, 3}
+    assert version == 3
     assert copy.reservations["r1"].status == :confirmed
     assert copy.reservations["r2"].status == :pending
 
-    {:ok, %{version: version}} = TestCluster.call(survivor, FlightServer, :location, [id])
-    assert version == 3
+    # Y el vuelo sigue atendido. Si Horde lo bajó en el reajuste, el keeper lo
+    # revive desde la copia; sin eso el vuelo quedaba huérfano (503 y después
+    # 404 para siempre) en ~1 de cada 2 reinicios.
+    eventually(fn ->
+      match?({:ok, %{version: 3}}, TestCluster.call(survivor, FlightServer, :location, [id]))
+    end)
   end
 
   # El otro caso del plan: entra un nodo nuevo (escalar de 3 a 4) y pasa a ser
@@ -208,7 +217,9 @@ defmodule LevantarVuelo.ClusterTest do
 
     # Una primera pasada completa lo que pudiera faltar
     eventually(fn ->
-      Enum.all?(peers, fn {peer, _} -> TestCluster.call(peer, ReplicaKeeper, :check, []) == 0 end)
+      Enum.all?(peers, fn {peer, _} ->
+        TestCluster.call(peer, ReplicaKeeper, :check, []) == {0, 0}
+      end)
     end)
 
     escrituras = fn ->
@@ -220,7 +231,7 @@ defmodule LevantarVuelo.ClusterTest do
 
     # Nada cambió desde la pasada anterior: no hay nada que completar
     for {peer, _} <- peers do
-      assert TestCluster.call(peer, ReplicaKeeper, :check, []) == 0
+      assert TestCluster.call(peer, ReplicaKeeper, :check, []) == {0, 0}
     end
 
     assert escrituras.() == antes

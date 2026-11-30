@@ -33,12 +33,32 @@ defmodule LevantarVuelo.ReplicaKeeper do
 
   No reemplaza al `FlightServer`: este proceso nunca escribe un estado nuevo,
   solo copia el que ya está confirmado.
+
+  ## Vuelos huérfanos
+
+  En el mismo paso revive los vuelos huérfanos: los que tienen copia acá y
+  **ningún proceso en todo el cluster**. Un vuelo así tiene sus datos en las
+  réplicas y nadie que los atienda, así que la API contesta 503 mientras corre
+  el plazo del huérfano y 404 después.
+
+  Pasa cuando un nodo se cae antes de que Horde alcance a anunciar el proceso,
+  y también cuando se reinicia un nodo que solo tenía copias: en el reajuste
+  de membresía `UniformQuorumDistribution` baja el proceso del vuelo sin
+  volver a levantarlo en ningún lado (medido: ~1 de cada 2 reinicios de una
+  réplica, en silencio).
+
+  Revivir es seguro: arranca el `FlightServer` con los datos de la copia, y
+  ese proceso recupera el estado real leyendo de quórum, igual que en un
+  failover. Si otro nodo lo revivió primero, el registro de Horde devuelve
+  `{:already_started, pid}` y acá no se hace nada. Y si el vuelo estaba vivo
+  pero sin registrar por un instante, el que gana el nombre se queda y el otro
+  se retira por fencing, que es el mecanismo de siempre.
   """
   use GenServer
 
   require Logger
 
-  alias LevantarVuelo.{ReplicaStore, Replicas}
+  alias LevantarVuelo.{Flight, FlightServer, ReplicaStore, Replicas}
 
   @interval 5_000
 
@@ -47,8 +67,8 @@ defmodule LevantarVuelo.ReplicaKeeper do
   end
 
   @doc """
-  Revisa ahora. Devuelve cuántas copias faltaban y se completaron: 0 si no
-  faltaba ninguna. Lo usan los tests y la consola.
+  Revisa ahora. Devuelve `{copias_completadas, vuelos_revividos}`. Lo usan los
+  tests y la consola.
   """
   def check, do: GenServer.call(__MODULE__, :check, :timer.seconds(30))
 
@@ -73,6 +93,55 @@ defmodule LevantarVuelo.ReplicaKeeper do
   defp schedule(ms), do: Process.send_after(self(), :tick, ms)
 
   defp do_check do
+    copies = ReplicaStore.copies()
+    {complete_copies(copies), revive_orphans(copies)}
+  end
+
+  # ---------------------------------------------------------------------------
+  # Vuelos huérfanos: copia sin proceso en ningún nodo (ver el moduledoc)
+  # ---------------------------------------------------------------------------
+
+  defp revive_orphans(copies) do
+    copies
+    |> Enum.filter(fn {flight_id, _copy} -> orphan?(flight_id) end)
+    |> Enum.count(fn {flight_id, {_stamp, flight}} -> revive(flight_id, flight) end)
+  end
+
+  # El registro de Horde es distribuido: si no hay entrada, el vuelo no tiene
+  # proceso en ningún nodo del cluster.
+  defp orphan?(flight_id) do
+    Horde.Registry.lookup(LevantarVuelo.Registry, flight_id) == []
+  end
+
+  # Una copia que no es un %Flight{} no se puede revivir (no pasa en
+  # producción, sí en los tests del ReplicaStore, que guardan átomos). Se
+  # saltea: una copia rara no puede dejar sin revivir a las demás.
+  defp revive(_flight_id, flight) when not is_struct(flight, Flight), do: false
+
+  defp revive(flight_id, flight) do
+    case Horde.DynamicSupervisor.start_child(
+           LevantarVuelo.DynamicSupervisor,
+           {FlightServer, Flight.attrs(flight)}
+         ) do
+      {:ok, _pid} ->
+        Logger.info("ReplicaKeeper: vuelo #{flight_id} revivido desde la copia")
+        true
+
+      # Otro nodo lo revivió primero, o el vuelo estaba vivo sin registrar
+      {:error, {:already_started, _pid}} ->
+        false
+
+      {:error, reason} ->
+        Logger.warning("ReplicaKeeper: no se pudo revivir #{flight_id}: #{inspect(reason)}")
+        false
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Copias que faltan
+  # ---------------------------------------------------------------------------
+
+  defp complete_copies(copies) do
     nodes = [node() | Node.list()]
 
     # Con un solo nodo no hay nada que completar (y evita el log de cada tick)
@@ -80,7 +149,7 @@ defmodule LevantarVuelo.ReplicaKeeper do
       0
     else
       sent =
-        ReplicaStore.copies()
+        copies
         |> Enum.map(fn {flight_id, {stamp, flight}} ->
           complete(flight_id, stamp, flight, nodes)
         end)
