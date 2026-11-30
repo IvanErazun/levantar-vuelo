@@ -31,6 +31,27 @@ defmodule LevantarVuelo.Flight do
     struct!(__MODULE__, Map.put(attrs, :available, capacity))
   end
 
+  @doc """
+  Los datos con los que se publicó el vuelo, como los espera `new/1`. Es la
+  vuelta de `new/1`: lo que no vino en el body (disponibilidad, reservas,
+  estado) queda afuera.
+
+  Lo usa el `Reviver` para levantar un vuelo huérfano a partir de su copia: el
+  proceso nuevo recupera el estado real reclamando a quórum.
+  """
+  def attrs(%__MODULE__{} = flight) do
+    %{
+      id: flight.id,
+      airline: flight.airline,
+      aircraft_type: flight.aircraft_type,
+      origin: flight.origin,
+      destination: flight.destination,
+      departs_at: flight.departs_at,
+      offer_ends_at: flight.offer_ends_at,
+      capacity: flight.capacity
+    }
+  end
+
   # --- Reservar (F4) ---
 
   @doc """

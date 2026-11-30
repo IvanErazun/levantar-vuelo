@@ -148,6 +148,18 @@ defmodule LevantarVuelo.ReplicaStore do
   defp newest(copies),
     do: Enum.max_by(copies, fn {stamp, _flight} -> stamp end, &>=/2, fn -> nil end)
 
+  @doc """
+  Los vuelos que este nodo tiene en copia, como `%{flight_id => %Flight{}}`.
+  Las entradas que solo tienen una promesa de época (sin copia, o con la copia
+  borrada por `drop/3`) no aparecen.
+
+  Es una foto, y la usa el `Reviver` para saber qué vuelos podría tener que
+  levantar.
+  """
+  def copies do
+    GenServer.call(__MODULE__, :copies)
+  end
+
   # ---------------------------------------------------------------------------
   # Callbacks
   # ---------------------------------------------------------------------------
@@ -201,6 +213,15 @@ defmodule LevantarVuelo.ReplicaStore do
       %{copy: nil} -> {:reply, :error, entries}
       %{copy: copy} -> {:reply, {:ok, copy}, entries}
     end
+  end
+
+  def handle_call(:copies, _from, entries) do
+    copias =
+      for {flight_id, %{copy: {_stamp, flight}}} <- entries,
+          into: %{},
+          do: {flight_id, flight}
+
+    {:reply, copias, entries}
   end
 
   def handle_call({:drop, flight_id, epoch}, _from, entries) do

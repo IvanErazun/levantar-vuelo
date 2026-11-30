@@ -30,6 +30,10 @@ defmodule LevantarVuelo.Application do
           # Copias de vuelos de este y otros nodos. Va antes que los FlightServer,
           # que al arrancar le piden la última copia de su vuelo.
           LevantarVuelo.ReplicaStore,
+          # Levanta los vuelos que tienen copia y ningún proceso en el cluster
+          # (ver Reviver). Va después del ReplicaStore, al que le pregunta qué
+          # copias tiene.
+          LevantarVuelo.Reviver,
           # Supervisor distribuido: elige en qué nodo vive cada FlightServer y, si el
           # nodo se cae, lo reinicia en otro.
           #
