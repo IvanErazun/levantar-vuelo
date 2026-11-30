@@ -16,6 +16,19 @@
 // Un vuelo que se borra (Flights.delete, evento `flight_deleted`) desaparece de
 // todos los nodos: tampoco es un leader_lost (ver wasDeleted).
 
+// Fases en las que un pod ya no corre. En kind un pod que se borra desaparece
+// de la topología, pero en compose `docker ps -a` lista también los parados:
+// un contenedor que se mató queda ahí para siempre, con phase "exited" y sin
+// IP ni nodo Erlang. Sin esto nunca se derivaba `pod_gone` en compose, y los
+// experimentos que esperan ese evento (reemplazo-de-copia, sin-mayoria, pdb)
+// se colgaban hasta vencer el plazo.
+const PHASES_PARADO = new Set(["exited", "dead", "removing", "succeeded", "failed"]);
+
+// Se pide que haya perdido el nodo Erlang además de la fase: un pod de kind
+// que está Running y deja de estar `ready` un rato (p. ej. esperando reparar
+// sus vuelos) no se fue a ningún lado.
+const parado = (p) => !p.erlang_node && PHASES_PARADO.has(String(p.phase ?? "").toLowerCase());
+
 /**
  * Si un cambio de líder lo explica un pase de liderazgo (`transfers`: eventos
  * leader_transfer), su motivo ("rebalance" o "shutdown"); si no, null.
@@ -96,6 +109,9 @@ export function deriveEvents(prev, next, { transfers = [], deleted = [] } = {}) 
     for (const [name, p] of after) {
       const b = before.get(name);
       if (!b) add("pod_new", { pod: name, site: p.site, machine: p.machine });
+      // Sigue en la lista pero dejó de correr, o volvió a correr (ver parado)
+      else if (parado(p) && !parado(b)) add("pod_gone", { pod: name, erlang_node: b.erlang_node, machine: b.machine, after_terminating: !!b.terminating });
+      else if (parado(b) && !parado(p)) add("pod_new", { pod: name, site: p.site, machine: p.machine });
       else if (p.terminating && !b.terminating) add("pod_terminating", { pod: name, erlang_node: p.erlang_node, machine: p.machine });
     }
     for (const [name, b] of before) {

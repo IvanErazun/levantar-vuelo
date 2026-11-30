@@ -29,6 +29,43 @@ test("un pod nuevo, uno que se empieza a borrar y uno que ya no está", () => {
   assert.equal(deriveEvents(a, d).find((e) => e.type === "pod_gone").data.after_terminating, false);
 });
 
+// En compose `docker ps -a` lista también los contenedores parados, así que un
+// pod matado nunca desaparece de la topología: queda con phase "exited" y sin
+// IP ni nodo Erlang. Sin mirar eso no se derivaba `pod_gone`, y los
+// experimentos que lo esperan (reemplazo-de-copia, sin-mayoria, pdb) se
+// colgaban hasta vencer el plazo.
+test("compose: un contenedor que queda en la lista pero parado se fue igual", () => {
+  const a = cluster({ lab_at: 1000, infra: "compose" }).data;
+  const b = cluster({ lab_at: 2000, infra: "compose",
+                      podOverrides: { "3.2": { ready: false, phase: "exited", ip: null, erlang_node: null } } }).data;
+  const evs = deriveEvents(a, b);
+  assert.deepEqual(types(evs), ["pod_gone"]);
+  assert.equal(evs[0].data.pod, "levantar-vuelo-3.2");
+  assert.equal(evs[0].data.after_terminating, false, "en compose no pasa por 'se está borrando'");
+});
+
+// Y al revés: el contenedor vuelve con el mismo nombre (docker start), que en
+// compose es como aparece el reemplazo. Sin esto, la medida "Kubernetes creó
+// el reemplazo" tampoco tenía su evento.
+test("compose: el contenedor que vuelve a correr aparece como pod nuevo", () => {
+  const parado = { "3.2": { ready: false, phase: "exited", ip: null, erlang_node: null } };
+  const a = cluster({ lab_at: 1000, infra: "compose", podOverrides: parado }).data;
+  const b = cluster({ lab_at: 2000, infra: "compose" }).data;
+
+  const evs = deriveEvents(a, b);
+  assert.deepEqual(types(evs), ["pod_new"]);
+  assert.equal(evs[0].data.pod, "levantar-vuelo-3.2");
+  assert.equal(evs[0].data.site, "principal");
+});
+
+// Un pod de kind que sigue corriendo pero deja de estar listo (espera reparar
+// sus vuelos) no se fue: no tiene que derivar pod_gone
+test("un pod que deja de estar listo pero sigue corriendo no se fue", () => {
+  const a = cluster({ lab_at: 1000 }).data;
+  const b = cluster({ lab_at: 2000, podOverrides: { "3.2": { ready: false, waiting: "repairs" } } }).data;
+  assert.deepEqual(types(deriveEvents(a, b)), []);
+});
+
 test("todos llevan derived, source y la hora del estado nuevo", () => {
   const a = cluster({ lab_at: 1000 }).data;
   const b = cluster({ lab_at: 2000, extraPods: [pod({ name: "x" })] }).data;
