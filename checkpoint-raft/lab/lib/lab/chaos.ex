@@ -464,12 +464,33 @@ defmodule Lab.Chaos do
     end
   end
 
+  # Promueve contingencia y emite el evento `promote`.
+  #
+  # El evento lo emite también la app (`Contingencia.promote/0`), pero viaja
+  # por el stream de eventos, y justo en este experimento ese stream se acaba
+  # de caer: declarar el desastre apaga la región principal, que es a la que
+  # el lab estaba conectado. Mientras el upstream reconecta (puede tardar
+  # decenas de segundos), el evento de contingencia nace y muere sin que nadie
+  # lo escuche, y el paso del experimento que lo espera vence su plazo.
+  #
+  # El lab sabe que promovió: se lo devuelve el `rpc`. Así que lo emite él, y
+  # no depende de estar escuchando. Si el stream estaba conectado llegan los
+  # dos; el `EventHub` descarta el repetido.
   defp promote do
     with {:ok, %{pods: pods}} <- infra().topology(),
-         %{} = dr <- Enum.find(pods, &(&1.site == :contingencia and &1.ready)) || {:error, "no hay pod de contingencia listo"} do
-      infra().rpc(dr, "LevantarVuelo.Contingencia.promote()")
+         %{} = dr <- Enum.find(pods, &(&1.site == :contingencia and &1.ready)) || {:error, "no hay pod de contingencia listo"},
+         {:ok, out} <- infra().rpc(dr, "LevantarVuelo.Contingencia.promote()") do
+      EventHub.emit(:promote, %{flights: promoted_count(out), node: dr.erlang_node})
+      {:ok, out}
     end
   end
+
+  # Cuántos vuelos promovió. `Contingencia.promote/0` deja una línea por vuelo
+  # ("Contingencia: vuelo X promovido: :ok"); si la salida no se puede contar,
+  # 0, que es mejor que no emitir el evento.
+  @doc false
+  def promoted_count(out) when is_binary(out), do: length(Regex.scan(~r/promovido/, out))
+  def promoted_count(_other), do: 0
 
   # --- Validación contra la topología -----------------------------------------
 

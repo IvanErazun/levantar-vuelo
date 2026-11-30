@@ -51,6 +51,40 @@ defmodule Lab.LabTest do
       assert s1 < s2 and s2 < s3
       assert t1 <= t2
     end
+
+    # El `promote` lo emite el lab (sabe que promovió, se lo devuelve el rpc) y
+    # también la app por el stream. Si llegan los dos, el dashboard mostraría
+    # el mismo hecho repetido.
+    test "un promote repetido no se reparte dos veces" do
+      EventHub.subscribe()
+
+      EventHub.emit(:promote, %{flights: 3})
+      assert_receive {:hub_event, %{type: :promote, data: %{flights: 3}}}
+
+      # El mismo hecho, ahora por el stream del cluster (claves de texto)
+      EventHub.publish(%{"source" => "cluster", "type" => "promote", "data" => %{"flights" => 3}})
+      refute_receive {:hub_event, %{"type" => "promote"}}, 100
+
+      # Otros eventos no se tocan
+      EventHub.emit(:prueba_no_repetible, %{})
+      assert_receive {:hub_event, %{type: :prueba_no_repetible}}
+    end
+  end
+
+  describe "promover contingencia" do
+    # El evento `promote` lleva cuántos vuelos se promovieron, contados de la
+    # salida del rpc: Contingencia.promote/0 deja una línea por vuelo.
+    test "cuenta los vuelos promovidos de la salida del rpc" do
+      salida = """
+      14:39:26.620 [warning] Contingencia: vuelo LAB-42303-1 promovido: :ok
+      14:39:26.621 [warning] Contingencia: vuelo LAB-42303-2 promovido: :ok
+      {:ok, [{"LAB-42303-1", :ok}, {"LAB-42303-2", :ok}]}
+      """
+
+      assert Chaos.promoted_count(salida) == 2
+      assert Chaos.promoted_count("sin nada que contar") == 0
+      assert Chaos.promoted_count(nil) == 0
+    end
   end
 
   describe "generador de carga" do

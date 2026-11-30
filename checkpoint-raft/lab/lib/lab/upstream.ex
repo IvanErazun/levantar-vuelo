@@ -78,8 +78,13 @@ defmodule Lab.Upstream do
     end
 
     Process.send_after(self(), :connect, @retry_ms)
-    # Si nunca llegó a conectarse, probar con el otro sitio
-    next = if state.connected_to, do: :principal, else: other(state.target)
+    # Si nunca llegó a conectarse, probar con el otro sitio. Si estaba
+    # conectado, reintentar el mismo: en Kubernetes el Service lleva la
+    # conexión a otro pod sano del mismo sitio, y si el sitio entero se cayó
+    # el reintento falla y recién entonces se alterna. Antes volvía siempre a
+    # :principal, así que un lab que estaba leyendo contingencia (después de
+    # un desastre) se iba a golpear contra la región apagada.
+    next = if state.connected_to, do: state.target, else: other(state.target)
     {:noreply, %{state | task: nil, connected_to: nil, target: next}}
   end
 
