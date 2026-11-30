@@ -245,6 +245,106 @@ defmodule LevantarVuelo.FlightServerTest do
     end
   end
 
+  # ---------------------------------------------------------------------------
+  # Vuelo huérfano: copia en las réplicas, pero ningún proceso que lo atienda.
+  #
+  # Puede pasar si el nodo se cae antes de que Horde le cuente a los demás que
+  # arrancó ese vuelo: nadie lo reinicia. Antes respondía 503 ("reintentá")
+  # para siempre en los nodos con copia, y el cliente reintentaba algo que no
+  # iba a volver. Ahora hay un plazo: 503 mientras dure, 404 después.
+  #
+  # Un vuelo que se está recuperando de verdad (proceso vivo, sin quórum) no
+  # pasa por acá: ese sigue respondiendo 503 sin límite, que es correcto.
+  # ---------------------------------------------------------------------------
+  describe "vuelo huérfano" do
+    setup context do
+      id = "fl_huerfano_#{context.test |> to_string() |> :erlang.phash2()}"
+      on_exit(fn -> ReplicaStore.note_attended(id) end)
+      {:ok, huerfano: id}
+    end
+
+    # La copia que deja un vuelo que existió: lo suficiente para que este nodo
+    # sepa que el id no es inventado. Un átomo alcanza, salvo donde el
+    # proceso nuevo tenga que adoptarla (ahí hace falta un Flight de verdad).
+    defp con_copia(id, flight \\ :copia) do
+      {:ok, _} = ReplicaStore.replicate([node()], id, {1, 0}, flight)
+    end
+
+    # Cada operación sobre un vuelo sin proceso tarda ~325 ms (call/3 reintenta
+    # 3 veces cada 100 ms, por la propagación de Horde). Por eso cada test hace
+    # la menor cantidad posible: las tres operaciones comparten el camino.
+    test "sin copia local responde :not_found enseguida", %{huerfano: id} do
+      assert {:error, :not_found} = FlightServer.get(id)
+      # Y ese id no dejó plazo corriendo
+      refute ReplicaStore.unattended?(id)
+    end
+
+    test "con copia local y dentro del plazo responde :no_quorum en las tres operaciones", %{
+      huerfano: id
+    } do
+      con_copia(id)
+
+      # Las tres pasan por el mismo camino (not_found_or_recovering/1)
+      assert {:error, :no_quorum} = FlightServer.get(id)
+      assert {:error, :no_quorum} = FlightServer.reserve(id, "u1", "r1")
+      assert {:error, :no_quorum} = FlightServer.assign_seats(id, "r1", [:window])
+    end
+
+    test "un pedido repetido no reinicia el plazo", %{huerfano: id} do
+      con_copia(id)
+      assert {:error, :no_quorum} = FlightServer.get(id)
+      ReplicaStore.backdate_unattended(id, 60_000)
+
+      # El cliente insiste: sigue vencido, no arranca de nuevo. Dos pedidos
+      # separados: el segundo tiene que encontrar el plazo ya vencido igual.
+      assert {:error, :not_found} = FlightServer.get(id)
+      assert ReplicaStore.note_unattended(id) == :expired
+    end
+
+    test "vencido el plazo responde :not_found", %{huerfano: id} do
+      con_copia(id)
+      assert {:error, :no_quorum} = FlightServer.get(id)
+      ReplicaStore.backdate_unattended(id, 60_000)
+      assert {:error, :not_found} = FlightServer.get(id)
+      # Y una escritura igual: no solo las lecturas
+      assert {:error, :not_found} = FlightServer.reserve(id, "u1", "r1")
+    end
+
+    # Si el vuelo vuelve (Alguien lo relanzó), el próximo pedido lo atiende y el
+    # plazo se limpia: no queda un 404 pegado a un vuelo que ya vive.
+    test "si el vuelo vuelve a tener proceso, vuelve a responder", %{huerfano: id} do
+      # La copia tiene que ser un Flight de verdad: el proceso nuevo la adopta
+      # al recuperarse (arranca con el estado de la réplica, no de cero).
+      con_copia(id, LevantarVuelo.Flight.new(vuelo_attrs(id)))
+
+      # Vencido el plazo: 404. Después arranca el proceso (como cuando Horde
+      # lo relanza): tiene que atender normal, no seguir en 404.
+      ReplicaStore.note_unattended(id)
+      ReplicaStore.backdate_unattended(id, 60_000)
+      assert {:error, :not_found} = FlightServer.get(id)
+
+      start_supervised!({FlightServer, vuelo_attrs(id)}, id: :fl_huerfano_vuelve)
+      assert {:ok, %LevantarVuelo.Flight{id: ^id}} = FlightServer.get(id)
+      refute ReplicaStore.unattended?(id)
+    end
+
+    # El caso CP no se toca: un proceso vivo que no consiguió quórum sigue
+    # respondiendo 503 por más que pase el plazo. Ese 503 sale de su propio
+    # proceso (handle_request con flight: nil), no del camino del huérfano, así
+    # que ni registra plazo ni lo consulta. Acá se prueba la parte que se puede
+    # ver en un solo nodo: que un vuelo vivo nunca registra plazo. El 503
+    # sostenido sin quórum lo cubre el test de cluster "con un solo nodo vivo
+    # no se confirma nada (CP)".
+    test "un vuelo vivo nunca registra plazo de huérfano", %{flight_id: vivo} do
+      # El vuelo del setup está vivo y atiende normal, muchas veces
+      for _ <- 1..5, do: assert({:ok, _} = FlightServer.get(vivo))
+      assert ReplicaStore.unattended?(vivo) == false
+      # Y no tiene plazo corriendo aunque pase el tiempo
+      Process.sleep(50)
+      assert ReplicaStore.unattended?(vivo) == false
+    end
+  end
+
   defp wait_until(fun, tries \\ 100) do
     cond do
       fun.() -> :ok

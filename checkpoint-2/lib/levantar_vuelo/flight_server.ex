@@ -56,24 +56,30 @@ defmodule LevantarVuelo.FlightServer do
   # "No hay proceso" tiene dos significados muy distintos:
   #
   #   * El id es inventado: nadie lo creó nunca → 404, no existe.
-  #   * El vuelo existe pero su proceso se está reiniciando (su nodo se cayó y
-  #     Horde lo relanzó, y todavía está recuperándose sin quórum) → 503,
-  #     reintentá. Es el caso CP: con un solo nodo vivo, el FlightServer arranca,
-  #     no consigue quórum y reintenta cada 1 s; entre intento e intento puede
-  #     no estar registrado.
+  #   * El vuelo existe pero su proceso no está: se está relanzando en otro
+  #     nodo (failover, tarda una fracción de segundo) o es un huérfano (su
+  #     nodo se cayó antes de que Horde lo anunciara, y nadie lo reinicia).
+  #     → 503, reintentá; pero solo durante un plazo. Pasado el plazo es un
+  #     huérfano, y reintentar no sirve: 404.
   #
   # Se distinguen mirando si este nodo guarda una copia: un vuelo que existió
   # dejó su copia en las réplicas. Sin quórum (1 de 3 vivos) este nodo es una de
-  # ellas, que es justo cuando pasa el caso.
+  # ellas, que es justo cuando pasa el caso. El plazo lo lleva el ReplicaStore
+  # (ver "Vuelo sin proceso" ahí): anotamos cada vez que un pedido no encuentra
+  # proceso y preguntamos si ya venció. Con más nodos que `factor` el nodo que
+  # atiende puede no ser réplica de este vuelo y contestar 404 aunque se esté
+  # recuperando: es un límite conocido (ver docs/tradeoffs.md).
   #
-  # Es una respuesta local y aproximada, con dos límites conocidos (ver
-  # docs/tradeoffs.md): con más nodos que `factor` el nodo que atiende puede no
-  # ser réplica de este vuelo y contestar 404 aunque se esté recuperando, y un
-  # vuelo huérfano (el que Horde nunca supo que existía) queda en 503 fijo.
+  # Un vuelo vivo que no consiguió quórum no pasa por acá: responde 503 desde
+  # su proceso, sin límite de tiempo. Ese vuelo existe y va a volver.
   defp not_found_or_recovering(flight_id) do
-    case ReplicaStore.has?(flight_id) do
-      true -> {:error, :no_quorum}
-      false -> {:error, :not_found}
+    # SafeCall y no GenServer.call: es el camino de cada 404. Si el ReplicaStore
+    # no contesta a tiempo, el pedido sale 404 y no 500.
+    case SafeCall.run(fn -> ReplicaStore.note_unattended(flight_id) end) do
+      :within -> {:error, :no_quorum}
+      :expired -> {:error, :not_found}
+      :none -> {:error, :not_found}
+      {:error, _} -> {:error, :not_found}
     end
   end
 
@@ -91,6 +97,11 @@ defmodule LevantarVuelo.FlightServer do
   @impl true
   def init(flight_attrs) do
     state = %{flight: nil, attrs: flight_attrs, epoch: 0, version: 0, replicas: []}
+
+    # Este vuelo vuelve a tener proceso en este nodo: se borra el plazo del
+    # huérfano, si lo había (ver not_found_or_recovering/1). Un vuelo que se
+    # recuperó no puede seguir respondiendo 404 por un plazo que arrancó antes.
+    ReplicaStore.note_attended(flight_attrs.id)
 
     # Recuperar el vuelo implica hablar con otros nodos. Lo hacemos en
     # handle_continue, apenas termina init, para no frenar al supervisor que

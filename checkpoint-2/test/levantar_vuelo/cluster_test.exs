@@ -3,7 +3,17 @@ defmodule LevantarVuelo.ClusterTest do
   # TestCluster. Son más lentos que el resto (unos segundos cada uno).
   use ExUnit.Case, async: false
 
-  alias LevantarVuelo.{Alert, AlertIndex, FlightServer, Metrics, ReplicaKeeper, TestCluster}
+  alias LevantarVuelo.{
+    Alert,
+    AlertIndex,
+    Flight,
+    FlightServer,
+    Metrics,
+    ReplicaKeeper,
+    ReplicaStore,
+    TestCluster
+  }
+
   alias LevantarVuelo.TestCluster.Listener
 
   @moduletag :cluster
@@ -216,6 +226,59 @@ defmodule LevantarVuelo.ClusterTest do
     assert escrituras.() == antes
   end
 
+  # El límite que documenta tradeoffs.md, ahora acotado: un vuelo tiene su copia
+  # en las réplicas pero ningún proceso lo atiende (huérfano). Antes los nodos
+  # con copia respondían 503 para siempre y el cliente reintentaba algo que no
+  # volvía; ahora 503 durante el plazo y después 404.
+  #
+  # El huérfano se fabrica de forma determinista: se escribe la copia en los
+  # ReplicaStore de los supervivientes y nunca se arranca un proceso. Es el
+  # mismo estado final que deja la caída real (el nodo se cae antes de que
+  # Horde la anuncie), sin depender de ganarle esa carrera al sync_interval.
+  #
+  # El plazo es por nodo: cada nodo cuenta desde su primer pedido que no
+  # encuentra proceso. Por eso el test fija un solo superviviente.
+  test "un vuelo huérfano pasa de 503 a 404 al vencer el plazo", %{peers: peers} do
+    [{p1, _} | _] = peers
+    id = "fl_huerfano_#{System.unique_integer([:positive])}"
+
+    # Copia en todos los nodos, como la deja una escritura confirmada...
+    attrs = flight_attrs(id)
+
+    {:ok, _} =
+      TestCluster.call(p1, ReplicaStore, :replicate, [nodes(peers), id, {1, 0}, Flight.new(attrs)])
+
+    # ...pero ningún proceso para ese vuelo, en ningún nodo
+    for {peer, _} <- peers do
+      assert TestCluster.call(peer, Horde.Registry, :lookup, [LevantarVuelo.Registry, id]) == []
+    end
+
+    # No es un id inventado: la copia existe. Mientras está dentro del plazo, 503.
+    assert {:error, :no_quorum} = TestCluster.call(p1, FlightServer, :get, [id])
+
+    # Al vencer el plazo (2 s en los peers de test), 404: reintentar no sirve
+    Process.sleep(2_500)
+    assert {:error, :not_found} = TestCluster.call(p1, FlightServer, :get, [id])
+
+    assert {:error, :not_found} =
+             TestCluster.call(p1, FlightServer, :reserve, [id, "u1", "r1"])
+  end
+
+  defp nodes(peers), do: Enum.map(peers, &elem(&1, 1))
+
+  defp flight_attrs(id) do
+    %{
+      id: id,
+      airline: "AR",
+      aircraft_type: "Boeing 737",
+      origin: "EZE",
+      destination: "MAD",
+      departs_at: ~U[2026-12-20 22:00:00Z],
+      offer_ends_at: ~U[2099-01-01 00:00:00Z],
+      capacity: %{window: 2, aisle: 2, middle: 2}
+    }
+  end
+
   defp has_copy?(peer, id) do
     TestCluster.call(peer, LevantarVuelo.ReplicaStore, :copies, []) |> Map.has_key?(id)
   end
@@ -228,17 +291,7 @@ defmodule LevantarVuelo.ClusterTest do
   # docs/tradeoffs.md). Sin la espera, los tests que matan nodos fallan seguido.
   defp create_flight(peer, capacity, opts \\ []) do
     id = "fl_cluster_#{System.unique_integer([:positive])}"
-
-    attrs = %{
-      id: id,
-      airline: "AR",
-      aircraft_type: "Boeing 737",
-      origin: "EZE",
-      destination: "MAD",
-      departs_at: ~U[2026-12-20 22:00:00Z],
-      offer_ends_at: ~U[2099-01-01 00:00:00Z],
-      capacity: capacity
-    }
+    attrs = %{flight_attrs(id) | capacity: capacity}
 
     {:ok, _} =
       TestCluster.call(peer, Horde.DynamicSupervisor, :start_child, [

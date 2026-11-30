@@ -244,11 +244,11 @@ La conexión queda abierta. Cada 15 s sin avisos llega un comentario `: ping`.
 | Código | Cuándo |
 |---|---|
 | 400 | Body inválido (falta un campo, fecha mal escrita, asiento desconocido) |
-| 404 | El vuelo no existe |
+| 404 | El vuelo no existe, o es un vuelo huérfano (su nodo se cayó antes de que el cluster se enterara y nadie lo reinicia) y ya pasaron 10 s desde el primer pedido. Ver [Tradeoffs](docs/tradeoffs.md) |
 | 409 | El vuelo ya existe, o no hay asientos |
 | 410 | El vuelo está cerrado |
 | 422 | Error de negocio (por ejemplo, otro pedido sobre una reserva ya confirmada) |
-| 503 | Falla transitoria: sin quórum, vuelo saturado, nodo caído. Se puede reintentar: las operaciones son idempotentes |
+| 503 | Falla transitoria: sin quórum, vuelo saturado, o el vuelo se está relanzando en otro nodo (failover). Se puede reintentar: las operaciones son idempotentes |
 
 ### Plano de control (puerto 4001)
 

@@ -104,7 +104,10 @@ defmodule LevantarVuelo.TestCluster do
     env = [
       replication: [factor: 3, write_quorum: 2, read_quorum: 2, timeout: 1_000],
       cluster_topologies: [],
-      flight_max_mailbox: 1_000
+      flight_max_mailbox: 1_000,
+      # El plazo del huérfano es de 10 s en producción (ver ReplicaStore). En
+      # los peers de test es más corto para que el test de cluster no espere.
+      orphan_grace_ms: 2_000
     ]
 
     for {key, value} <- env, do: call(peer, Application, :put_env, [:levantar_vuelo, key, value])
