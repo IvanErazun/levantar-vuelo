@@ -53,7 +53,7 @@ Diferencias reales:
 
 **Costo:**
 
-- El log va a disco (sección 8).
+- El log va a un tmpfs, en memoria (sección 8).
 - Cada vuelo deja un átomo en los nodos donde tiene miembros (sección 13).
 - Cada grupo manda sus propios latidos: con muchos vuelos es tráfico de fondo, aunque no haya ventas.
 
@@ -184,9 +184,11 @@ Sin esto, sus vuelos quedaban sin líder hasta que los demás notaran que se fue
 
 ---
 
-## 8. El log en disco
+## 8. El log de Raft, en memoria
 
-**Decisión:** `ra` guarda el log de cada grupo en disco: primero en un log compartido por todos los grupos del nodo (WAL) y después en archivos por grupo. En Kubernetes va en un volumen `emptyDir`, que sobrevive a un reinicio del contenedor y se borra con el pod. Al arrancar, `Membership` vuelve a levantar los miembros que había en disco.
+**Requisito:** el enunciado pide que la operatoria ocurra **en memoria, "evitando en todo momento la persistencia de información en disco"**, por privacidad de los datos. `ra` no tiene modo en memoria: siempre escribe el log de cada grupo (primero un WAL compartido por todos los grupos del nodo, después archivos por grupo) en su `data_dir`.
+
+**Decisión: el `data_dir` es un tmpfs.** En Kubernetes, un `emptyDir` con `medium: Memory` (`k8s/app/4-deployment.yaml` y `6-contingencia.yaml`); en Docker Compose, un `tmpfs` montado en `/data` (`docker-compose.yml`). El log vive en RAM y nunca toca el disco de la máquina, y aun así se conserva lo único que hacía falta conservar: el volumen es **del pod**, no del contenedor, así que sobrevive a un reinicio del contenedor y se borra con el pod. Al arrancar, `Membership` vuelve a levantar los miembros que encuentra ahí.
 
 **Por qué importa que sobreviva al reinicio del contenedor:** un miembro que vuelve sin su log se olvidó de a quién votó y qué confirmó. Con eso puede ayudar a elegir un líder al que le faltan ventas confirmadas. Por ejemplo:
 
@@ -200,7 +202,7 @@ Con el volumen, C vuelve con su log (mismo pod, misma IP, mismo nombre de nodo).
 
 **Por qué está bien que se borre con el pod:** un pod nuevo tiene otra IP, o sea otro nombre, y entra como miembro nuevo (sección 7).
 
-**Costo:** escribir a disco en cada confirmación. El WAL rota a los 64 MB (`config/config.exs`; por defecto son 512).
+**Costo:** el log ocupa memoria del pod y cuenta contra su límite (512Mi), así que el volumen lleva un `sizeLimit: 256Mi` explícito: si se llenara, `ra` deja de escribir, y es mejor que eso tenga un techo conocido. Alcanza de sobra: el WAL rota a los 64 MB (`config/config.exs`; por defecto son 512) y cada grupo saca foto de su estado cada 64 cambios, así que el log no crece con las ventas. Escribir en tmpfs es escribir en memoria: también desaparece el costo de I/O de cada confirmación.
 
 **Alternativa descartada: StatefulSet con un disco persistente por pod.** Daría nombres fijos y datos que sobreviven a borrar el pod. Pero arranca los pods de a uno esperando que cada uno esté listo, y nuestro `/ready` pide haberse unido al cluster: el primero nunca se pondría listo. Con el sitio de contingencia, perder los 3 pods ya no es perderlo todo.
 
@@ -470,7 +472,7 @@ A `Seconds_Behind_Master` de MySQL le pasa algo parecido. El experimento está e
 | Límite | Qué pasa | Por qué lo aceptamos |
 |---|---|---|
 | **Dos nodos principales caídos** | Con 1 de 3 votantes no se confirma ni se lee nada (503). Contingencia no ayuda: no vota. | Es la elección CP. Si la región entera se perdió, se declara el desastre. |
-| **Se pierden los 3 pods principales** | Sus logs se borran con los pods (`emptyDir`). Lo único que queda es la copia de contingencia, con lo que le haya llegado. | Para eso está contingencia. Sin contingencia, haría falta un disco persistente por pod (StatefulSet). |
+| **Se pierden los 3 pods principales** | Sus logs se borran con los pods (el `emptyDir` en memoria). Lo único que queda es la copia de contingencia, con lo que le haya llegado. | Para eso está contingencia. Sin contingencia, haría falta un disco persistente por pod (StatefulSet). |
 | **Ventas perdidas en un desastre (RPO)** | Lo que la región principal confirmó y no llegó a contingencia no existe después de promoverla. | Es el costo de que contingencia no vote: no frena las ventas. Se ve en `this_node` cuántas entradas va atrasada. |
 | **Cerebro partido si se promueve sin apagar** | Dos líderes venden el mismo vuelo. | La promoción es manual y el script apaga primero la región principal. Automatizarla necesitaría un tercer sitio que desempate. |
 | **Un átomo por vuelo** | Cada vuelo creado deja un átomo en los nodos donde tiene miembros, y Erlang no los libera. Borrar el vuelo tampoco (sección 19). El límite por defecto es ~1 millón de átomos por VM. | Es lo que hace RabbitMQ con sus colas. Los `GET` de vuelos inventados no crean átomos. |

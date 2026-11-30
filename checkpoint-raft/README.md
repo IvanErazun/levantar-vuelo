@@ -119,7 +119,7 @@ LevantarVuelo.Supervisor  (one_for_one)
 └── Bandit + Router             HTTP en el puerto 4000
 
 (aparte, bajo la aplicación :ra)
-ra_system "default"             el log en disco (WAL) y un proceso por cada miembro
+ra_system "default"             el log en memoria (WAL en tmpfs) y un proceso por miembro
                                 de cada grupo Raft que vive en este nodo
 ```
 

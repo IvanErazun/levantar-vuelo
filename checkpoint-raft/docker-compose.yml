@@ -19,6 +19,15 @@ services:
       # Capacidad simulada de cada nodo en pedidos/s (ver LevantarVuelo.Capacidad).
       # 0 = sin límite; el lab la cambia en caliente (falla capacity)
       - CAPACITY_PER_S=0
+      # Dónde guarda ra el log de los grupos Raft: en el tmpfs de abajo
+      - RA_DATA_DIR=/data/ra
+    # El log de Raft va a un tmpfs: el enunciado pide que la operatoria ocurra
+    # en memoria, "evitando en todo momento la persistencia de información en
+    # disco". Sin esto el log cae en la capa de escritura del contenedor, que
+    # es disco. En Kubernetes es el mismo arreglo con un emptyDir
+    # `medium: Memory` (ver k8s/app/4-deployment.yaml).
+    tmpfs:
+      - /data:size=256m
     # Sin "ports": las réplicas solo se ven dentro de la red de Docker.
     # El único punto de entrada desde afuera es nginx.
     expose:
@@ -38,6 +47,10 @@ services:
       - LAB_ENABLED=true
       - ERL_FLAGS=+sbwt none +sbwtdcpu none +sbwtdio none
       - CAPACITY_PER_S=0
+      - RA_DATA_DIR=/data/ra
+    # Igual que la región principal: el log de Raft en memoria, no en disco
+    tmpfs:
+      - /data:size=256m
     # Su propia entrada, aparte de nginx: para mirar su copia y, después de
     # declarar el desastre, para seguir vendiendo
     ports:

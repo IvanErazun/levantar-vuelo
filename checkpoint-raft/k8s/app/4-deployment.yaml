@@ -175,17 +175,29 @@ spec:
             - name: CAPACITY_PER_S
               value: "0"
 
-          # El log de Raft va a un volumen emptyDir: una carpeta del pod que
-          # sobrevive si se reinicia el contenedor (lo reinicia el liveness
-          # probe, o se cae la VM) y se borra con el pod.
+          # El log de Raft va a un volumen emptyDir **en memoria** (tmpfs): el
+          # enunciado pide que la operatoria ocurra en memoria, "evitando en
+          # todo momento la persistencia de información en disco", por
+          # privacidad de los datos. Con `medium: Memory` el log nunca toca el
+          # disco del nodo.
           #
-          # Que sobreviva al reinicio importa: un miembro que vuelve sin su log
-          # se olvidó de a quién votó y qué confirmó, y con eso puede ayudar a
-          # elegir un líder al que le faltan ventas confirmadas. Con el volumen,
-          # Membership lo relevanta con su log (mismo pod, misma IP, mismo nodo).
+          # Sigue sobreviviendo al reinicio del contenedor (el volumen es del
+          # pod, no del contenedor: lo reinicia el liveness probe, o se cae la
+          # VM) y se borra con el pod, que es lo que hace falta:
           #
-          # Que se borre con el pod también está bien: un pod nuevo tiene otra
-          # IP, o sea otro nombre de nodo, y entra como miembro nuevo.
+          #   * Que sobreviva al reinicio importa: un miembro que vuelve sin su
+          #     log se olvidó de a quién votó y qué confirmó, y con eso puede
+          #     ayudar a elegir un líder al que le faltan ventas confirmadas.
+          #     Con el volumen, Membership lo relevanta con su log (mismo pod,
+          #     misma IP, mismo nodo).
+          #   * Que se borre con el pod también está bien: un pod nuevo tiene
+          #     otra IP, o sea otro nombre de nodo, y entra como miembro nuevo.
+          #
+          # Lo que cuesta: un tmpfs ocupa memoria del pod y cuenta contra su
+          # límite (512Mi acá). El WAL rota a los 64 MB (config/config.exs) y
+          # cada grupo saca foto cada 64 cambios, así que con el sizeLimit de
+          # abajo sobra. Si se llenara, ra deja de escribir: por eso el límite
+          # es explícito y no "lo que haya".
           volumeMounts:
             - name: ra-data
               mountPath: /data
@@ -238,7 +250,10 @@ spec:
             limits:
               memory: 512Mi
 
-      # El volumen del log de Raft (ver volumeMounts arriba)
+      # El volumen del log de Raft (ver volumeMounts arriba). En memoria, no en
+      # disco: es un requisito del enunciado, no una optimización.
       volumes:
         - name: ra-data
-          emptyDir: {}
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi

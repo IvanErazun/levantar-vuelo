@@ -106,9 +106,16 @@ spec:
               memory: 128Mi
             limits:
               memory: 512Mi
+      # El log de Raft, en memoria y no en disco: el enunciado pide que la
+      # operatoria ocurra en memoria, "evitando en todo momento la persistencia
+      # de información en disco". Igual que en la región principal (ver
+      # k8s/app/4-deployment.yaml): el tmpfs es del pod, así que sobrevive al
+      # reinicio del contenedor y se borra con el pod.
       volumes:
         - name: ra-data
-          emptyDir: {}
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi
 ---
 # La puerta de entrada al sitio de contingencia, aparte de la principal:
 #
