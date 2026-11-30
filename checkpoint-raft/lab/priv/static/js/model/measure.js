@@ -111,7 +111,13 @@ const MEASURES = {
   reemplazo_pod_s(rec, { from, to }) {
     const evs = rec.eventsBetween(from - 1, to);
     const start = firstAfter(evs, from, (e) => (e.type === "pod_gone" || e.type === "pod_terminating") && !e.data.pod?.includes("contingencia"));
-    if (!start) return none("no se fue ningún pod en la ventana");
+    // También es un "todavía no": `pod_gone` se deriva comparando dos lecturas
+    // de la topología, y el paso que precede a la medida se completa con un
+    // evento de la app (el `membership` del reemplazo), que llega antes.
+    // Medido en kind: el paso cierra 1,4 s antes de que el keeper note que el
+    // pod se fue, así que en ese instante la medida no tiene ni por dónde
+    // empezar.
+    if (!start) return none("no se fue ningún pod en la ventana", true);
     const readyAt = (t) => (rec.stateAt(t)?.topology?.pods ?? []).filter((p) => p.site === "principal" && p.ready && !p.terminating).length;
     const before = readyAt(start.lab_at - 1);
     // El paso anterior se completa con el `membership` del reemplazo, que la

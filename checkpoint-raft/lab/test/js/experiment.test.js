@@ -211,8 +211,8 @@ test("el paso de medir no espera para siempre", () => {
   run = tick(run, r, 3000);
   assert.equal(run.steps[0].status, "corriendo");
 
-  // 11 s después (el techo son 10 s) cierra el paso con la medida vacía
-  run = tick(run, r, 12_000);
+  // Pasado el techo (15 s) cierra el paso con la medida vacía
+  run = tick(run, r, 20_000);
   assert.equal(run.steps[0].status, "listo");
   assert.equal(run.measures[0].valor, null);
   assert.match(run.measures[0].texto, /todavía no está listo/);

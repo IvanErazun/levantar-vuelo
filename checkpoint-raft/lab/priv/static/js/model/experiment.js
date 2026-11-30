@@ -8,10 +8,14 @@
 import { measure } from "./measure.js";
 
 // Cuánto espera el paso de medir cuando una medida avisa que le falta un
-// instante (`todavia`): en kind el pod de reemplazo se declara listo ~2 s
-// después de que se completa el paso anterior. Pasado este techo se informa
-// lo que haya, para no dejar el experimento colgado.
-const ESPERA_MEDIDA_MS = 10_000;
+// instante (`todavia`). Pasado este techo se informa lo que haya, para no
+// dejar el experimento colgado.
+//
+// 15 s medidos en kind: el paso anterior se completa con un evento de la app,
+// y lo que la medida necesita llega después —el pod declarándose listo (~1,5 s)
+// y el estado de la topología que lo muestra (unos segundos más)—. En una
+// corrida real la medida salió a los 8 s.
+const ESPERA_MEDIDA_MS = 15_000;
 
 /** Reemplaza {vuelo} (y otras variables) en textos y parámetros. */
 export function fill(x, vars) {

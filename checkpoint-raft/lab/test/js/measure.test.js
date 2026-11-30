@@ -181,8 +181,11 @@ test("reemplazo_pod_s avisa 'todavía' cuando el reemplazo no está listo aún",
   assert.match(listo.texto, /hasta tener 3 pods listos otra vez/);
 });
 
-// Lo que no se va a poder medir nunca no lleva la marca: el paso no espera
-test("una medida que no se puede tomar no pide esperar", () => {
+// "No se fue ningún pod" también es un "todavía no": pod_gone se deriva
+// comparando dos lecturas de la topología, y el paso que precede a la medida
+// se completa con un evento de la app, que llega antes. Medido en kind: el
+// paso cierra 1,4 s antes de que se derive el pod_gone.
+test("sin el pod_gone todavía derivado, la medida pide esperar", () => {
   resetSeq();
   const r = createRecorder();
   r.push(cluster({ lab_at: 1000 }));
@@ -190,6 +193,14 @@ test("una medida que no se puede tomar no pide esperar", () => {
 
   const sin = measure("reemplazo_pod_s", r, { from: 1000, to: 2000 });
   assert.equal(sin.valor, null);
-  assert.ok(!sin.todavia);
+  assert.equal(sin.todavia, true);
   assert.match(sin.texto, /no se fue ningún pod/);
+});
+
+// Lo que no se va a poder medir nunca no lleva la marca: el paso no espera
+test("una medida que no existe no pide esperar", () => {
+  const r = createRecorder();
+  const sin = measure("no_existe_esta_medida", r, { from: 0, to: 1 });
+  assert.equal(sin.valor, null);
+  assert.ok(!sin.todavia);
 });
