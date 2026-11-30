@@ -280,6 +280,66 @@ defmodule LevantarVuelo.ClusterTest do
              TestCluster.call(p1, FlightServer, :reserve, [id, "u1", "r1"])
   end
 
+  # ---------------------------------------------------------------------------
+  # Membresía de Horde (ClusterMembership)
+  #
+  # Reemplaza a `members: :auto`, que tenía una carrera: al reconectar un nodo,
+  # un NodeListener armaba la lista de miembros antes de ver a todos y expulsaba
+  # a un nodo vivo, y con él las claves de sus vuelos (issue #9).
+  # ---------------------------------------------------------------------------
+
+  defp horde_members(peer) do
+    TestCluster.call(peer, Horde.Cluster, :members, [LevantarVuelo.Registry])
+    |> Enum.map(&elem(&1, 1))
+    |> Enum.sort()
+  end
+
+  test "al formar el cluster, todos los nodos ven a todos como miembros de Horde", %{peers: peers} do
+    expected = nodes(peers) |> Enum.sort()
+
+    eventually(fn ->
+      Enum.all?(peers, fn {peer, _} -> horde_members(peer) == expected end)
+    end)
+  end
+
+  test "un nodo que se cae sigue siendo miembro durante el plazo y después sale", %{peers: peers} do
+    [{p1, _}, {p2, _}, {p3, dead}] = peers
+    expected = nodes(peers) |> Enum.sort()
+    eventually(fn -> horde_members(p1) == expected end)
+
+    TestCluster.stop(p3)
+
+    # El :nodedown les llega a los otros cuando el kernel lo detecta (puede
+    # tardar más que el plazo). Esperamos a que el nodo ya no esté conectado
+    # y recién ahí miramos la lista: tiene que seguir estando, dentro del plazo.
+    eventually(fn -> dead not in TestCluster.call(p1, Node, :list, [[]]) end)
+    assert dead in horde_members(p1), "lo expulsó antes de que venza el plazo"
+    assert dead in horde_members(p2)
+
+    # Y de verdad sale cuando vence
+    eventually(fn -> dead not in horde_members(p1) and dead not in horde_members(p2) end)
+  end
+
+  test "al volver un nodo, ningún nodo lo expulsa de la lista", %{peers: peers} do
+    [{p1, _}, {p2, _}, {p3, dead}] = peers
+    expected = nodes(peers) |> Enum.sort()
+    eventually(fn -> horde_members(p1) == expected end)
+
+    # Se cae y vuelve antes de que venza el plazo (como un reinicio de réplica)
+    TestCluster.stop(p3)
+    Process.sleep(100)
+    {revived, _} = TestCluster.restart(dead, peers)
+
+    # En ningún momento dejó de estar: ni en los que quedaron, ni en el que volvió
+    for {peer, _} <- [{p1, nil}, {p2, nil}, {revived, nil}] do
+      assert dead in horde_members(peer), "expulsado en #{inspect(peer)}"
+    end
+
+    eventually(fn ->
+      Enum.all?([{p1, nil}, {p2, nil}, {revived, nil}], fn {peer, _} -> horde_members(peer) == expected end)
+    end)
+  end
+
   defp nodes(peers), do: Enum.map(peers, &elem(&1, 1))
 
   defp flight_attrs(id) do

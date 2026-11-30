@@ -33,6 +33,19 @@ defmodule LevantarVuelo.TestCluster do
     {peer, node}
   end
 
+  @doc """
+  Vuelve a levantar `node` (que se cayó) con el mismo nombre, y lo conecta con
+  los demás. Es el caso de una réplica que se reinicia. Devuelve {peer, nodo}.
+  """
+  def restart(node, peers) do
+    {peer, ^node} = start_peer(node)
+    start_app(peer)
+    # `peers` puede todavía incluir la entrada vieja de este mismo nodo (el
+    # peer que murió): se saltea, porque ese peer ya no sirve.
+    for {_, other} <- peers, other != node, do: call(peer, Node, :connect, [other])
+    {peer, node}
+  end
+
   @doc "Ejecuta `module.function(args)` dentro del peer."
   def call(peer, module, function, args, timeout \\ 15_000) do
     :peer.call(peer, module, function, args, timeout)
@@ -46,9 +59,19 @@ defmodule LevantarVuelo.TestCluster do
   end
 
   defp start_peer(name) do
+    # :peer.start arma el nombre del nodo como "<name>@<host>". Para un nodo que
+    # vuelve (restart/2) llega el nombre completo: nos quedamos con la parte
+    # antes del "@", así el nodo vuelve a llamarse igual.
+    basename =
+      name
+      |> Atom.to_string()
+      |> String.split("@")
+      |> hd()
+      |> String.to_atom()
+
     {:ok, peer, node} =
       :peer.start(%{
-        name: name,
+        name: basename,
         host: ~c"127.0.0.1",
         longnames: true,
         connection: :standard_io,
@@ -64,11 +87,15 @@ defmodule LevantarVuelo.TestCluster do
   defp code_paths, do: Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
 
   defp start_app(peer) do
-    env = [
-      replication: [factor: 3, write_quorum: 2, read_quorum: 2, timeout: 1_000],
-      cluster_topologies: [],
-      flight_max_mailbox: 1_000
-    ]
+      env = [
+        replication: [factor: 3, write_quorum: 2, read_quorum: 2, timeout: 1_000],
+        cluster_topologies: [],
+        flight_max_mailbox: 1_000,
+        # El plazo antes de expulsar un nodo de Horde es de 3 s en producción
+        # (ver ClusterMembership). En los peers de test es más corto para que
+        # el test de cluster no espere.
+        membership_leave_grace_ms: 500
+      ]
 
     for {key, value} <- env, do: call(peer, Application, :put_env, [:levantar_vuelo, key, value])
     call(peer, Application, :put_env, [:logger, :level, :warning])

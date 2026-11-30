@@ -107,7 +107,10 @@ defmodule LevantarVuelo.TestCluster do
       flight_max_mailbox: 1_000,
       # El plazo del huérfano es de 10 s en producción (ver ReplicaStore). En
       # los peers de test es más corto para que el test de cluster no espere.
-      orphan_grace_ms: 2_000
+      orphan_grace_ms: 2_000,
+      # Ídem para el plazo antes de expulsar un nodo de Horde (ver
+      # ClusterMembership): 3 s en producción.
+      membership_leave_grace_ms: 500
     ]
 
     for {key, value} <- env, do: call(peer, Application, :put_env, [:levantar_vuelo, key, value])

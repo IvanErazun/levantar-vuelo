@@ -111,7 +111,7 @@ Crear una alerta no depende de otros nodos, y un nodo nuevo recibe todas las que
 
 **Costo:** una alerta tarda hasta unos 100 ms en llegar a los otros nodos. Si en ese lapso se publica un vuelo que coincide desde otro nodo, ese usuario no recibe el aviso.
 
-**Detalle:** DeltaCrdt no sabe qué nodos existen. `CrdtNeighbours` le pasa la lista de vecinos cada vez que entra o sale un nodo, igual que hace `Horde.NodeListener` para Horde.
+**Detalle:** DeltaCrdt no sabe qué nodos existen. `CrdtNeighbours` le pasa la lista de vecinos cada vez que entra o sale un nodo, igual que hace `ClusterMembership` con Horde (sección 15).
 
 **Alternativa descartada: quórum, como los asientos.** El costo de consistencia no se justifica para un aviso.
 
@@ -257,6 +257,26 @@ Para que esa serie no crezca sin techo, el `FlightServer` llama a `Metrics.forge
 **`/metrics` no se cuenta a sí mismo:** es el scrape de Prometheus, y contarlo infla el contador en cada lectura.
 
 **Costo:** cada pedido HTTP hace dos `update_counter` atómicos. En el camino caliente es despreciable.
+
+---
+
+## 15. Membresía de Horde: la fija un solo nodo, y nadie sale sin plazo
+
+**Decisión: `ClusterMembership` reemplaza a `members: :auto`.** Es un `GenServer` por nodo que le dice al `Horde.Registry` y al `Horde.DynamicSupervisor` quiénes son sus miembros, con `Horde.Cluster.set_members/2`.
+
+**Por qué:** con `:auto`, cada nodo tiene un `Horde.NodeListener` que en cada `:nodeup` o `:nodedown` arma la lista de miembros con lo que ve **en ese instante** y llama `set_members`. Ese llamado expulsa a todo nodo que no esté en la lista, y expulsar a un miembro hace que `Horde.RegistryImpl` borre todas las claves que ese miembro registró. Al reconectar un nodo, los demás reciben su `:nodeup` en momentos distintos: el que arma la lista antes de ver a todos expulsa a un nodo **vivo**, y con él las claves de sus vuelos. El `FlightServer` sigue corriendo pero queda invisible en el registro (issue #9). Se midió en la suite: 363 expulsiones en 88 corridas, casi todas sin borrar nada porque el nodo expulsado no tenía claves, pero el mecanismo estaba ahí.
+
+**Cómo evita la carrera:**
+
+- **La lista es acumulativa.** Un nodo entra con su `:nodeup` y recién sale cuando llegó su `:nodedown` y pasó `membership_leave_grace_ms` (3 s) sin volver. Nunca se recalcula desde "lo que veo ahora": durante una reconexión esa vista está incompleta, y es justo lo que le pasaba a `:auto`.
+- **Al fijar, se aplica la unión** de esa lista con la que Horde ya tiene, menos los vencidos. En el arranque cada nodo ve a los demás en distinto orden; sin la unión, el primero en fijar dejaría fuera a los que todavía no vio, que es la misma carrera en otro lugar.
+- **Fija un solo nodo:** el de menor `phash2` entre los miembros. La membresía se propaga por CRDT, así que alcanza con que uno la fije. Se compara contra lo que Horde tiene ahora y no contra un recuerdo local, porque la lista la puede haber fijado el líder anterior: cuando el líder muere, el liderazgo migra y el nuevo tiene que poder fijar la lista sin el muerto.
+
+**Costo:** un nodo caído de verdad queda como miembro durante el plazo. Es la misma ventana que `:auto` dejaba entre el `:nodedown` y su `set_members`, solo que acá es explícita y configurable. **El failover no se retrasa:** `Horde.DynamicSupervisor` detecta la caída por sus propios monitores y no espera a la lista de miembros. Medido con plazo de 3 s y de 500 ms, el vuelo vuelve en el otro nodo en el mismo tiempo en los dos casos, con época nueva.
+
+**Lo que no resuelve:** que el dueño de un vuelo caiga del lado expulsado. Con el plazo, para que eso pase el `:nodedown` del dueño tendría que perderse o tardar más de 3 s, y en ese caso el `FlightServer` se retira solo si el registro apunta a otro PID (`8691bcf`). Es un caso que no se pudo reproducir; el `ReplicaKeeper` lo cubre si llega a ocurrir.
+
+**Alternativa descartada: arreglarlo upstream en Horde.** El `NodeListener` no tiene plazo ni noción de "vista incompleta"; el arreglo sería el mismo concepto (acumular + plazo) pero dentro de Horde. No controlamos el release y el equipo no lo necesita para la entrega.
 
 ---
 
