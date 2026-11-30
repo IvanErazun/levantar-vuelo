@@ -59,21 +59,35 @@ spec:
       nodeSelector:
         sitio: principal
 
-      # Preferí poner cada pod en un nodo (máquina) distinto. Si dos pods
-      # compartieran nodo y se cayera ese nodo, se perderían dos de los tres
-      # miembros de algunos vuelos: sin quórum.
+      # Un pod por máquina. Si dos pods compartieran máquina y se cayera esa
+      # máquina, se perderían dos de los tres miembros de algunos vuelos: sin
+      # quórum. Los experimentos `apagar-maquina` y `pdb` dan por sentado ese
+      # reparto, y con anti-affinity *preferida* no estaba garantizado: el
+      # scheduler reparte cuando puede, pero nada le impide apilar dos pods en
+      # la misma máquina, y en un cluster chico donde los pods se reemplazan
+      # seguido terminaba pasando (issue #6).
       #
-      # "preferred" y no "required": durante una actualización hay 4 pods y 3
-      # workers, y con "required" el cuarto no tendría dónde ir.
-      affinity:
-        podAntiAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                topologyKey: kubernetes.io/hostname
-                labelSelector:
-                  matchLabels:
-                    app: levantar-vuelo
+      # `maxSkew: 1` con `DoNotSchedule` reparte de verdad sin los problemas de
+      # una anti-affinity obligatoria, que con 3 máquinas no deja lugar para el
+      # pod de más:
+      #
+      #   * 3 pods en 3 máquinas → 1+1+1, cada uno en la suya.
+      #   * 4 pods (el de más de una actualización) → 2+1+1, desbalance 1: entra.
+      #   * 5 pods (`escalar`, `autoescalado`) → 2+2+1: entra.
+      #
+      # `nodeTaintsPolicy: Honor` no cuenta las máquinas acordonadas: al drenar
+      # (experimento `pdb`) los reemplazos van a las que quedan abiertas, en vez
+      # de quedarse en Pending porque el reparto "ideal" incluye una máquina que
+      # no acepta pods. (Ese campo necesita Kubernetes 1.26 o más nuevo; kind
+      # trae uno bastante posterior.)
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app: levantar-vuelo
 
       # Si un nodo deja de responder, Kubernetes espera 5 minutos (el valor por
       # defecto) antes de dar por perdidos sus pods y crearlos en otro nodo. Lo
