@@ -168,7 +168,12 @@ defmodule LevantarVuelo.ClusterTest do
     # Y el vuelo sigue atendido. Si Horde lo bajó en el reajuste, el keeper lo
     # revive desde la copia; sin eso el vuelo quedaba huérfano (503 y después
     # 404 para siempre) en ~1 de cada 2 reinicios.
+    #
+    # Se le dispara el paso a mano, como arriba: en los tests el timer del
+    # keeper está apagado (ver config/config.exs), porque un paso automático en
+    # el medio de otro test revive vuelos que ese test necesita sin proceso.
     eventually(fn ->
+      for {peer, _} <- alive_peers, do: TestCluster.call(peer, ReplicaKeeper, :check, [])
       match?({:ok, %{version: 3}}, TestCluster.call(survivor, FlightServer, :location, [id]))
     end)
   end

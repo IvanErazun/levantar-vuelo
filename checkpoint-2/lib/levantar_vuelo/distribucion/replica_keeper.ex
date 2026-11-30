@@ -60,7 +60,12 @@ defmodule LevantarVuelo.ReplicaKeeper do
 
   alias LevantarVuelo.{Flight, FlightServer, ReplicaStore, Replicas}
 
-  @interval 5_000
+  @default_interval 5_000
+
+  # El paso es configurable para los tests: ahí se dispara a mano con `check/0`,
+  # y un paso automático en el medio de un test revive un vuelo que el test
+  # necesita sin proceso (ver config/config.exs).
+  defp interval, do: Application.get_env(:levantar_vuelo, :keeper_interval_ms, @default_interval)
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -74,7 +79,7 @@ defmodule LevantarVuelo.ReplicaKeeper do
 
   @impl true
   def init(nil) do
-    schedule(@interval)
+    schedule(interval())
     {:ok, nil}
   end
 
@@ -86,7 +91,7 @@ defmodule LevantarVuelo.ReplicaKeeper do
   @impl true
   def handle_info(:tick, nil) do
     do_check()
-    schedule(@interval)
+    schedule(interval())
     {:noreply, nil}
   end
 

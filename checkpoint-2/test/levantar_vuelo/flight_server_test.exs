@@ -368,4 +368,36 @@ defmodule LevantarVuelo.FlightServerTest do
         wait_restart(id, old_pid, tries - 1)
     end
   end
+  # Issue #9: el Horde.Registry puede perder la entrada de un proceso vivo al
+  # reconectarse un nodo. El ReplicaKeeper levanta un primario nuevo (que sí se
+  # registra) y el viejo quedaba colgado para siempre: nadie puede alcanzarlo,
+  # así que nunca intenta escribir y el fencing nunca lo retira.
+  describe "el registro dejó de apuntarme" do
+    test "si apunta a otro proceso vivo, me retiro" do
+      id = "fl_reemplazado_#{System.unique_integer([:positive])}"
+      {:ok, viejo} = GenServer.start(FlightServer, vuelo_attrs(id))
+      otro = start_supervised!({FlightServer, vuelo_attrs(id)}, id: :otro_primario)
+
+      assert Horde.Registry.lookup(LevantarVuelo.Registry, id) == [{otro, nil}]
+      assert Process.alive?(viejo)
+
+      # Lo que hace su timer cada @name_check_ms
+      send(viejo, :check_name)
+      ref = Process.monitor(viejo)
+      assert_receive {:DOWN, ^ref, :process, ^viejo, {:shutdown, :replaced}}, 2_000
+    end
+
+    test "si el registro contesta vacío NO me retiro: puedo ser el único vivo" do
+      id = "fl_sin_registro_#{System.unique_integer([:positive])}"
+      {:ok, solo} = GenServer.start(FlightServer, vuelo_attrs(id))
+
+      assert Horde.Registry.lookup(LevantarVuelo.Registry, id) == []
+
+      send(solo, :check_name)
+      Process.sleep(200)
+      assert Process.alive?(solo), "apagarlo dejaría el vuelo sin nadie (es el estado del #9)"
+
+      GenServer.stop(solo)
+    end
+  end
 end

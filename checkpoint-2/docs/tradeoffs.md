@@ -204,7 +204,11 @@ La escritura va a todos los destinos, no solo a los que les falta: así sigue pa
 
 Sin esto, un vuelo huérfano quedaba sin atención para siempre: sus datos en las tres réplicas y la API contestando 404. No es un caso de laboratorio — además de la ventana de ~100 ms al crearlo, pasa cuando se reinicia un nodo que solo tenía copias: `UniformQuorumDistribution` baja el proceso del vuelo en el reajuste de membresía y no lo vuelve a levantar. Medido en los tests multi-nodo: ~1 de cada 2 reinicios de una réplica, y sin dejar nada en el log. (En `checkpoint-kubernetes` el mismo modo de falla se evitó cambiando a `UniformDistribution`; acá se mantiene `UniformQuorumDistribution`, que es la que apaga los procesos de un nodo en minoría, y se cubre el hueco reviviendo.)
 
-Revivir es seguro: el nombre del vuelo es único en el registro distribuido, así que dos nodos que lo intenten a la vez no crean dos primarios (el segundo recibe `{:already_started, pid}`). Y si el vuelo estaba vivo pero sin registrar por un instante, el que gana el nombre se queda y el otro se retira por fencing, que es el mecanismo de siempre.
+Revivir es seguro: el nombre del vuelo es único en el registro distribuido, así que dos nodos que lo intenten a la vez no crean dos primarios (el segundo recibe `{:already_started, pid}`). Y si el vuelo estaba vivo pero sin registrar por un instante, el que gana el nombre se queda y el otro se retira.
+
+**El que pierde el nombre se retira solo.** El `Horde.Registry` puede perder la entrada de un proceso que sigue vivo cuando se reconecta un nodo (lo midió el issue #9: el registro contesta vacío y el `Horde.DynamicSupervisor` sí tiene el pid). Ese proceso queda inalcanzable, el keeper levanta un primario nuevo —que sí se registra— y el viejo quedaría colgado para siempre: el fencing solo lo retiraría si intentara escribir, y nadie puede pedirle nada. Así que cada `FlightServer` revisa cada 5 s si el registro lo sigue apuntando y, si apunta a otro proceso vivo, se detiene con `{:shutdown, :replaced}`.
+
+Si el registro contesta **vacío** no se retira: puede ser el único vivo, y apagarlo dejaría el vuelo sin nadie hasta el próximo paso del keeper. La causa de raíz (que el registro pierda entradas) sigue siendo del lado de Horde.
 
 **Por qué es seguro por construcción:**
 - Solo reenvía copias que ya están confirmadas, sin cambiar el sello. No es un cambio del vuelo.

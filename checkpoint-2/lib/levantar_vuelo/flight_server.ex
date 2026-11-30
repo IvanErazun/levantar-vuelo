@@ -8,6 +8,11 @@ defmodule LevantarVuelo.FlightServer do
   # Cada cuánto se reintenta algo que falló por falta de quórum de réplicas
   @retry_ms 1_000
 
+  # Cada cuánto el vuelo revisa que el registro siga apuntándolo (ver
+  # :check_name). No hace falta que sea seguido: es para no quedar colgado
+  # para siempre, no para reaccionar rápido.
+  @name_check_ms 5_000
+
   # Cuántas veces y cada cuánto se reintenta un vuelo que no aparece (ver call/3)
   @not_found_retries 3
   @not_found_retry_ms 100
@@ -246,6 +251,34 @@ defmodule LevantarVuelo.FlightServer do
 
   def handle_info(:recover, state), do: recover(state)
 
+  # ¿Sigue siendo este proceso el que el registro devuelve para este vuelo?
+  #
+  # Hace falta preguntarlo porque el `Horde.Registry` puede perder la entrada de
+  # un proceso vivo al reconectarse un nodo (ver issue #9): el proceso queda
+  # inalcanzable, el `ReplicaKeeper` levanta un primario nuevo —que sí se
+  # registra— y este se queda colgado sin que nadie lo note. El fencing solo lo
+  # retiraría si intentara escribir, y nadie puede pedirle nada.
+  #
+  # Se retira solo si el registro apunta a OTRO proceso vivo: ahí hay un
+  # primario nuevo y este ya no tiene nada que hacer. Si el registro contesta
+  # vacío no se retira, porque puede ser el único vivo (es justo el estado del
+  # #9) y apagarlo dejaría el vuelo sin nadie.
+  def handle_info(:check_name, state) do
+    schedule_name_check()
+
+    case Horde.Registry.lookup(LevantarVuelo.Registry, state.attrs.id) do
+      [{pid, _}] when pid != self() ->
+        Logger.warning(
+          "Vuelo #{state.attrs.id}: el registro apunta a #{inspect(pid)} y no a mí; me retiro"
+        )
+
+        {:stop, {:shutdown, :replaced}, state}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   # Este proceso ya no cuenta nada para este vuelo: se borran sus series para
   # que no queden en ETS ni en /metrics para siempre.
   #
@@ -281,6 +314,7 @@ defmodule LevantarVuelo.FlightServer do
          {:ok, saved} <- ReplicaStore.replicate(replicas, attrs.id, {epoch + 1, version}, flight) do
       Logger.info("Vuelo #{attrs.id} activo en #{node()}: época #{epoch + 1}, versión #{version}")
       schedule_offer_end(flight)
+      schedule_name_check()
       {:noreply, %{state | flight: flight, epoch: epoch + 1, version: version, replicas: saved}}
     else
       # CP: sin quórum no sabemos si tenemos lo último. Hasta que vuelva, contesta 503.
@@ -357,6 +391,8 @@ defmodule LevantarVuelo.FlightServer do
   end
 
   defp schedule_offer_end(_closed_flight), do: :ok
+
+  defp schedule_name_check, do: Process.send_after(self(), :check_name, @name_check_ms)
 
   defp ms_until(datetime) do
     diff = DateTime.diff(datetime, DateTime.utc_now(), :millisecond)
