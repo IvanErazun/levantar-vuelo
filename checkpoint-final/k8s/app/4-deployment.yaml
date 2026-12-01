@@ -80,11 +80,21 @@ spec:
       # de quedarse en Pending porque el reparto "ideal" incluye una máquina que
       # no acepta pods. (Ese campo necesita Kubernetes 1.26 o más nuevo; kind
       # trae uno bastante posterior.)
+      #
+      # `matchLabelKeys: [pod-template-hash]` (checkpoint-final): cuenta solo
+      # los pods de la misma versión. Sin eso, una actualización terminaba con
+      # 2+1+0: el tercer pod nuevo se agenda cuando el último viejo todavía
+      # corre (maxSurge: 1), las tres máquinas cuentan 1 y va a cualquiera;
+      # después se borra el viejo y su máquina queda vacía. Contando solo los
+      # nuevos, el tercero tiene que ir a la máquina que no tiene ninguno.
+      # (Pasó con `sh k8s/up.sh` en kind el 2026-12-01.)
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
           whenUnsatisfiable: DoNotSchedule
           nodeTaintsPolicy: Honor
+          matchLabelKeys:
+            - pod-template-hash
           labelSelector:
             matchLabels:
               app: levantar-vuelo
@@ -111,7 +121,7 @@ spec:
         - name: app
           # La construye k8s/up.sh y la copia a los nodos con "kind load".
           # Never: no intentar bajarla de internet (no está publicada en ningún lado).
-          image: levantar-vuelo-raft:dev
+          image: levantar-vuelo-final:dev
           imagePullPolicy: Never
 
           ports:
