@@ -33,7 +33,7 @@ spec:
 
       containers:
         - name: app
-          image: levantar-vuelo-raft:dev
+          image: levantar-vuelo-final:dev
           imagePullPolicy: Never
           ports:
             - name: http

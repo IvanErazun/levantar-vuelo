@@ -17,7 +17,7 @@ Necesita Elixir en la máquina y el CLI del entorno: `docker` siempre, y `kubect
 ### Contra docker compose (más liviano, ~1 GB)
 
 ```bash
-cd checkpoint-raft
+cd checkpoint-final
 docker compose up -d --build        # 3 nodos, contingencia (localhost:4002), nginx (localhost:4000)
 cd lab
 mix deps.get
@@ -27,7 +27,7 @@ LAB_INFRA=compose mix run --no-halt  # en PowerShell: $env:LAB_INFRA="compose"; 
 ### Contra kind (Kubernetes, ~2 GB)
 
 ```bash
-cd checkpoint-raft
+cd checkpoint-final
 sh k8s/up.sh                        # región principal en localhost:4180, contingencia en 4181
 cd lab
 mix run --no-halt                   # LAB_INFRA=kind es el valor por defecto
@@ -41,7 +41,7 @@ El lab escucha **solo en `127.0.0.1:4280`**, porque ejecuta `kubectl` y `docker`
 | `LAB_PORT` | `4280` | Puerto del lab (el 4200 suele estar ocupado por Angular) |
 | `LAB_TARGET` / `LAB_DR_TARGET` | kind: `localhost:4180` / `4181`; compose: `4000` / `4002` | Entradas de la región principal y de contingencia |
 | `KUBE_CONTEXT` | `kind-levantar-vuelo-raft` | Contexto de kubectl |
-| `COMPOSE_PROJECT`, `COMPOSE_DIR` | `checkpoint-raft`, `..` | Proyecto y carpeta de docker compose |
+| `COMPOSE_PROJECT`, `COMPOSE_DIR` | `checkpoint-final`, `..` | Proyecto y carpeta de docker compose |
 | `LAB_RESUMEN` | `../../../repaso-arquitecturas-concurrentes.html` | El resumen de estudio que enlazan los conceptos del dashboard (`/resumen`) |
 
 ## API

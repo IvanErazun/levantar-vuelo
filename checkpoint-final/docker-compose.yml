@@ -78,3 +78,46 @@ services:
       - "127.0.0.1:4001:4001"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+
+  # --- Monitoreo (ver monitoreo/) ---
+  #
+  # Prometheus le pide GET /metrics a cada nodo cada 5 s y guarda las series;
+  # Grafana las dibuja. Grafana arranca con Prometheus como fuente y con el
+  # tablero "Levantar Vuelo" (monitoreo/grafana/dashboards) ya cargados.
+  #
+  #   Prometheus: http://localhost:9090    Grafana: http://localhost:3000
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # Para una demo alcanza con unas horas de historia
+      - --storage.tsdb.retention.time=6h
+    volumes:
+      - ./monitoreo/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    # Las series también en memoria, como el log de Raft: nada a disco
+    tmpfs:
+      - /prometheus:size=256m,uid=65534,gid=65534
+    ports:
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      - app
+
+  grafana:
+    image: grafana/grafana:12.0.2
+    environment:
+      # Entrar sin usuario, solo desde esta máquina (el puerto escucha en
+      # 127.0.0.1). Editor: se pueden armar paneles nuevos en la demo.
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Editor
+      - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/var/lib/grafana/dashboards/levantar-vuelo.json
+      - GF_ANALYTICS_REPORTING_ENABLED=false
+      - GF_ANALYTICS_CHECK_FOR_UPDATES=false
+      - GF_NEWS_NEWS_FEED_ENABLED=false
+    volumes:
+      - ./monitoreo/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoreo/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus

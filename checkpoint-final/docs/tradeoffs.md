@@ -1,4 +1,6 @@
-# Decisiones de diseño y tradeoffs — Checkpoint Raft
+# Decisiones de diseño y tradeoffs — Checkpoint final
+
+> **Checkpoint final** = checkpoint-raft + monitoreo con Prometheus y Grafana (sección 21). Todo lo demás de este documento es el de checkpoint-raft.
 
 Este checkpoint parte de `checkpoint-kubernetes` y cambia una sola cosa de fondo: **la réplica de los vuelos ahora es Raft**, con `ra`, la librería de RabbitMQ. Antes la armábamos a mano: Horde elegía en qué nodo vivía cada vuelo y un protocolo propio de quórum con épocas evitaba que dos procesos vendieran el mismo asiento. Ese diseño está documentado en [checkpoint-kubernetes/docs/tradeoffs.md](../../checkpoint-kubernetes/docs/tradeoffs.md), secciones 2 a 6.
 
@@ -328,7 +330,7 @@ La solución es esperar el "estado verde" antes de seguir: un pod que arranca no
 - **Los eventos viajan por `:pg`, como los avisos a usuarios.** Si nadie escucha, emitir no cuesta nada. Los cambios de rol los emite `FlightMachine.state_enter/2`: es un efecto "afuera" que no cambia el estado, así que no rompe el determinismo.
 - **Cada evento lleva la hora del nodo (con su desfase) y un contador por nodo.** El dashboard puede mostrar por qué no se pueden ordenar eventos de nodos distintos por su hora.
 
-**Alternativa descartada: Prometheus + Grafana.** Sirven para métricas agregadas (pedidos por segundo, latencia), no para ver *qué* pedido fue a *qué* líder, ni una elección en vivo. Pueden sumarse después para las métricas.
+**Alternativa descartada (para el laboratorio): Prometheus + Grafana.** Sirven para métricas agregadas (pedidos por segundo, latencia), no para ver *qué* pedido fue a *qué* líder, ni una elección en vivo. En checkpoint-final se sumaron igual, para las métricas (sección 21): los dos conviven.
 
 **Costo y riesgo:**
 - `/debug` no pide autenticación y permite desfasar relojes. Viene apagado en producción (`LAB_ENABLED`).
@@ -467,6 +469,52 @@ A `Seconds_Behind_Master` de MySQL le pasa algo parecido. El experimento está e
 
 ---
 
+## 21. Métricas con Prometheus y Grafana
+
+**Problema.** El enunciado pide monitorear el sistema. El laboratorio (sección 16) muestra eventos sueltos en vivo, pero no guarda historia ni da números agregados: pedidos por segundo, latencia, cuántas elecciones hubo en la última hora.
+
+**Decisión: cada nodo expone `GET /metrics` y Prometheus los junta.** `LevantarVuelo.Metrics` arma el texto de exposición a mano, como en checkpoint-2, sin dependencias nuevas.
+
+| Qué | Cómo se obtiene | Tipo |
+|---|---|---|
+| Pedidos HTTP por método, ruta y código | El router los cuenta al mandar la respuesta (`register_before_send`) | contador |
+| Latencia por ruta | Ídem, en baldes de 5 ms a 10 s | histograma |
+| Operaciones sobre vuelos por resultado | `Flights.local/2`, en el nodo que atendió el pedido | contador |
+| Miembros Raft por estado, elecciones | `ra:key_metrics` y los contadores de `ra` (seshat), sin llamar a los procesos | gauge, contador |
+| Término, latencia de commit, atraso de cada sitio | Lo mismo, y `ra:members_info` en el líder | gauge |
+| Asientos vendidos y totales, vuelos por estado | `ra:local_query` en el líder | gauge |
+| Capacidad simulada, memoria, procesos, nodos visibles | `Capacidad.status/0`, `:erlang` | gauge |
+
+**Las ventas las exporta solo el líder de cada vuelo.** Cada vuelo tiene 3 miembros que votan y uno en contingencia: si todos exportaran sus asientos, `sum` contaría cuatro veces. El líder además tiene la máquina de estados al día con lo confirmado. En una partición, un líder viejo que todavía no se enteró puede exportar el mismo vuelo unos segundos: el tablero muestra lo que muestra el laboratorio.
+
+**Rutas normalizadas.** La etiqueta `route` es la ruta de `Plug.Router` (`/flights/:id`), no la URL: con la URL, cada vuelo crearía series nuevas y Prometheus guardaría una por id. Por la misma razón las operaciones no llevan el id del vuelo. Las métricas por vuelo (ventas, término, atraso) sí lo llevan, pero existen solo mientras el vuelo vive.
+
+**No se cuentan `/metrics`, `/health`, `/ready` ni `/debug`.** El scrape, los chequeos de Kubernetes y el laboratorio (que lee `/debug/cluster` cada segundo) llenarían el tablero de pedidos que no son de usuarios.
+
+**Histograma en vez de resumen.** checkpoint-2 exportaba suma y cantidad: alcanza para el promedio. Con baldes, Prometheus calcula percentiles de todo el cluster (`histogram_quantile`), y el p95 es lo que muestra si algunas escrituras esperan una elección.
+
+**Prometheus encuentra los nodos por DNS.** En compose le pregunta por `app` y `contingencia`; en Kubernetes, por los Services headless `levantar-vuelo-nodos` y `levantar-vuelo-contingencia-nodos`. Es lo mismo que hace libcluster. No pasa por nginx ni por el Service HTTP, que mandarían cada scrape a un nodo distinto. Hay dos jobs, `principal` y `contingencia`: `up{job="contingencia"}` dice si el sitio de contingencia se ve.
+
+**Prometheus y Grafana van en la región principal** (`nodeSelector: sitio: principal`). Si quedaran en la máquina de contingencia, cortar el enlace los dejaría sin ver a la región principal.
+
+**Las series también en memoria.** Prometheus guarda en un `tmpfs` (compose) o en un `emptyDir` de memoria (Kubernetes), con 6 h de retención, igual que el log de Raft. Grafana sí escribe su base (preferencias, paneles guardados) en el contenedor, pero ahí no hay datos de la operatoria.
+
+**Alternativas descartadas:**
+
+- **`prom_ex` o `telemetry_metrics_prometheus`.** Traen métricas de la VM y de Plug listas, pero suman dependencias, y las de Raft y ventas había que escribirlas igual.
+- **Exportar seshat tal cual.** `ra` guarda sus contadores con seshat, y en RabbitMQ el texto para Prometheus lo arma un plugin aparte. Acá se leen los que interesan con `ra:key_metrics` y `ra_counters` y se exportan en `Metrics`, con nombres y etiquetas propios.
+- **Que Prometheus descubra los pods con la API de Kubernetes** (`kubernetes_sd_configs`). Es lo habitual en un cluster real, pero necesita permisos (ServiceAccount, ClusterRole) y el DNS ya alcanza.
+- **Alertas con Alertmanager.** Para la demo alcanza con el tablero.
+
+**Costo y límites:**
+
+- Cada scrape le hace dos llamadas al proceso de cada líder del nodo (ventas y atraso). Comparten un presupuesto de 500 ms: con muchos vuelos, a los que faltan no se les agregan esas métricas en esa lectura.
+- `levantar_raft_elections_total` suma los contadores de los miembros que viven en el nodo: si se borra un vuelo, baja. Prometheus lo toma como un reinicio del contador, que es lo que hace `rate`.
+- Sin usuario en Grafana: se puede porque el puerto solo escucha en 127.0.0.1.
+- Prometheus guarda 6 h y en memoria: se pierde si se reinicia el pod. Alcanza para una demo, no para un sistema real.
+
+---
+
 ## Límites conocidos
 
 | Límite | Qué pasa | Por qué lo aceptamos |
@@ -493,11 +541,12 @@ A `Seconds_Behind_Master` de MySQL le pasa algo parecido. El experimento está e
 | **Rebalanceo sin memoria** | El rebalanceo sigue a los nodos vivos de cada momento. Si un nodo entra y sale seguido, las copias van y vienen; el freno limita cuántas por vuelta, no las evita. Tampoco limita cuántas copias están copiando a la vez, solo cuántas empiezan por vuelta. | Con nodos estables no pasa. Un sistema real espera un rato antes de dar por nuevo a un nodo (histéresis). |
 ---
 
-## Pendiente para la entrega final
+## Pendiente para la entrega final (estado en checkpoint-final)
 
 | Tema | Notas |
 |---|---|
-| Laboratorio: ver y estresar el cluster | Dashboard con los grupos Raft, generador de carga, inyección de fallas y verificador de invariantes (que nunca se venda de más ni se pierda una venta confirmada) |
-| Métricas con Prometheus y Grafana | `ra` publica contadores por grupo (seshat) |
-| Inbox persistente de notificaciones | Hoy los avisos son best-effort |
+| ~~Laboratorio: ver y estresar el cluster~~ | Hecho (`lab/`, `docs/laboratorio.md`) |
+| ~~Métricas con Prometheus y Grafana~~ | Hecho en checkpoint-final (sección 21) |
+| ~~`aircraft_type` en el vuelo~~ | Hecho (PR de la entrega final) |
+| Inbox persistente de notificaciones | **Sigue pendiente.** Hoy los avisos son best-effort: un usuario que no está conectado por SSE cuando sale un vuelo o se cierra uno no se entera. El enunciado deja la notificación a criterio del grupo |
 | Autoscaling | El rebalanceo ya está (secciones 6 y 7): los nodos nuevos reciben copias y lideran su parte, y un nodo que se apaga entrega sus liderazgos. Para estudiarlo hay un autoescalador en el lab con una capacidad simulada por nodo (sección 18), medido en kind el 2026-11-21; el HPA por CPU sigue como opción (`sh k8s/autoscale.sh on`, ver kubernetes.md 5.6). Los dos suben de a un pod cada 30 s y bajan de a uno por minuto (ver "Bajar varios pods a la vez"). Con métricas reales: KEDA |

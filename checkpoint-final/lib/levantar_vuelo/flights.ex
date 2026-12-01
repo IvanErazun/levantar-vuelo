@@ -37,7 +37,7 @@ defmodule LevantarVuelo.Flights do
     * Los errores de negocio de `Flight` llegan tal cual.
   """
 
-  alias LevantarVuelo.{Capacidad, Clock, Flight, FlightMachine, Replicas, Site}
+  alias LevantarVuelo.{Capacidad, Clock, Flight, FlightMachine, Metrics, Replicas, Site}
   alias LevantarVuelo.Lab.Events
 
   @system :default
@@ -356,6 +356,7 @@ defmodule LevantarVuelo.Flights do
           # emite `command`: el líder nunca lo vio (el lab lo ve como un 503
           # en el evento `http` y en la capacidad del nodo)
           {:error, :saturated} = error ->
+            Metrics.inc(:flight_operations, op: op_name(request), result: :saturated)
             error
         end
     end
@@ -370,6 +371,8 @@ defmodule LevantarVuelo.Flights do
   defp report(_flight_id, :location, _result, _leader, _start), do: :ok
 
   defp report(flight_id, request, result, leader, start) do
+    Metrics.inc(:flight_operations, op: op_name(request), result: result_tag(result))
+
     Events.emit(:command, %{
       flight: flight_id,
       op: op_name(request),

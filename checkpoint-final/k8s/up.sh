@@ -5,6 +5,7 @@
 # Uso, desde la raíz del proyecto (en Windows, desde Git Bash):
 #
 #   sh k8s/up.sh
+#   MONITOREO=0 sh k8s/up.sh     sin Prometheus ni Grafana
 #
 # Si tu red necesita los extra_hosts de docker-compose.override.yml para bajar
 # las dependencias, pasáselos a docker build:
@@ -15,7 +16,7 @@
 set -e
 
 CLUSTER=levantar-vuelo-raft
-IMAGE=levantar-vuelo-raft:dev
+IMAGE=levantar-vuelo-final:dev
 
 paso() { printf '\n==> %s\n' "$1"; }
 
@@ -67,7 +68,14 @@ kubectl rollout status deployment/levantar-vuelo-contingencia --timeout=5m
 # -o wide agrega la IP de cada pod y en qué nodo quedó
 kubectl get pods -o wide
 
+# Prometheus y Grafana (k8s/monitoreo.sh). MONITOREO=0 los saltea si la
+# memoria no alcanza: suman unos 300 MB.
+if [ "${MONITOREO:-1}" != "0" ]; then
+  sh k8s/monitoreo.sh
+fi
+
 echo
 echo "Listo. Región principal:      curl localhost:4180/health"
 echo "      Sitio de contingencia: curl localhost:4181/health"
+echo "      Métricas de un nodo:   curl localhost:4180/metrics"
 echo "Guía y experimentos: docs/kubernetes.md"

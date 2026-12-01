@@ -6,7 +6,8 @@ defmodule LevantarVuelo.Lab.RequestEvents do
   reparte entre los pods) y cuánto tarda.
 
   No emite los de `/debug` (los del propio laboratorio), los chequeos de
-  Kubernetes ni las conexiones SSE de los usuarios, que quedan abiertas.
+  Kubernetes, el scrape de Prometheus (`/metrics`) ni las conexiones SSE de
+  los usuarios, que quedan abiertas.
   """
   @behaviour Plug
 
@@ -14,7 +15,7 @@ defmodule LevantarVuelo.Lab.RequestEvents do
 
   alias LevantarVuelo.Lab.Events
 
-  @skip ["debug", "health", "ready"]
+  @skip ["debug", "health", "ready", "metrics"]
 
   @impl true
   def init(opts), do: opts

@@ -289,10 +289,10 @@ defmodule Lab.InfraTest do
           {:ok,
            Enum.map_join(
              [
-               %{"Names" => "checkpoint-raft-app-1", "State" => "running", "Labels" => "com.docker.compose.project=checkpoint-raft,com.docker.compose.service=app"},
-               %{"Names" => "checkpoint-raft-app-2", "State" => "exited", "Labels" => "com.docker.compose.service=app,x=y"},
-               %{"Names" => "checkpoint-raft-contingencia-1", "State" => "running", "Labels" => "com.docker.compose.service=contingencia"},
-               %{"Names" => "checkpoint-raft-nginx-1", "State" => "running", "Labels" => "com.docker.compose.service=nginx"}
+               %{"Names" => "checkpoint-final-app-1", "State" => "running", "Labels" => "com.docker.compose.project=checkpoint-final,com.docker.compose.service=app"},
+               %{"Names" => "checkpoint-final-app-2", "State" => "exited", "Labels" => "com.docker.compose.service=app,x=y"},
+               %{"Names" => "checkpoint-final-contingencia-1", "State" => "running", "Labels" => "com.docker.compose.service=contingencia"},
+               %{"Names" => "checkpoint-final-nginx-1", "State" => "running", "Labels" => "com.docker.compose.service=nginx"}
              ],
              "\n",
              &Jason.encode!/1
@@ -300,7 +300,7 @@ defmodule Lab.InfraTest do
 
         "docker", ["inspect" | _] ->
           # Docker 29 muestra la IP de un contenedor parado como "invalid IP"
-          {:ok, "/checkpoint-raft-app-1 172.20.0.2 \n/checkpoint-raft-app-2 invalid IP \n/checkpoint-raft-contingencia-1 172.20.0.5 \n"}
+          {:ok, "/checkpoint-final-app-1 172.20.0.2 \n/checkpoint-final-app-2 invalid IP \n/checkpoint-final-contingencia-1 172.20.0.5 \n"}
 
         _, _ -> nil
       end)
@@ -320,7 +320,7 @@ defmodule Lab.InfraTest do
       compose_responses()
       {:ok, _} = Compose.cut_dr()
 
-      rules = for {"docker", ["exec", "checkpoint-raft-contingencia-1", "iptables", "-I" | rule]} <- FakeShell.calls(), do: rule
+      rules = for {"docker", ["exec", "checkpoint-final-contingencia-1", "iptables", "-I" | rule]} <- FakeShell.calls(), do: rule
       assert [["INPUT", "-s", "172.20.0.2" | _], ["OUTPUT", "-d", "172.20.0.2" | _]] = rules
     end
 
@@ -339,7 +339,7 @@ defmodule Lab.InfraTest do
 
     test "el desastre borra los contenedores principales (no solo los apaga)" do
       {:ok, _} = Compose.destroy_main()
-      assert [{"docker", ["compose", "-p", "checkpoint-raft", "rm", "-s", "-f", "app"]}] = FakeShell.calls()
+      assert [{"docker", ["compose", "-p", "checkpoint-final", "rm", "-s", "-f", "app"]}] = FakeShell.calls()
     end
   end
 

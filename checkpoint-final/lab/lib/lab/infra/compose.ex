@@ -1,6 +1,6 @@
 defmodule Lab.Infra.Compose do
   @moduledoc """
-  El cluster de `docker compose up` en checkpoint-raft: 3 contenedores `app`
+  El cluster de `docker compose up` en checkpoint-final: 3 contenedores `app`
   (región principal) y uno `contingencia`. Todo con el comando `docker`.
 
   Es más liviano que kind (no hay Kubernetes ni máquinas) y alcanza para todos
@@ -222,7 +222,7 @@ defmodule Lab.Infra.Compose do
 
   defp docker(args, opts \\ []), do: Shell.run("docker", args, opts) |> Infra.shell_result()
 
-  defp project, do: Application.get_env(:lab, :compose_project, "checkpoint-raft")
+  defp project, do: Application.get_env(:lab, :compose_project, "checkpoint-final")
   defp compose_dir, do: Application.get_env(:lab, :compose_dir, "..")
   defp cookie, do: Application.get_env(:lab, :compose_cookie, "levantar_vuelo_dev")
 end

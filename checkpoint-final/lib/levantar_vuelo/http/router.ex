@@ -3,7 +3,7 @@ defmodule LevantarVuelo.Router do
 
   require Logger
 
-  alias LevantarVuelo.{Alert, AlertIndex, Flights, Health, Notifier, Params, SSE}
+  alias LevantarVuelo.{Alert, AlertIndex, Flights, Health, Metrics, Notifier, Params, SSE}
 
   plug Plug.Parsers,
     parsers: [:json],
@@ -13,7 +13,19 @@ defmodule LevantarVuelo.Router do
   plug LevantarVuelo.Lab.RequestEvents
 
   plug :match
+  # Después de :match (la ruta ya se sabe) y antes de :dispatch (la respuesta
+  # todavía no se armó): cuenta cada pedido en las métricas al enviarlo.
+  plug :count_request
   plug :dispatch
+
+  # GET /metrics — las métricas de ESTE nodo para Prometheus (ver Metrics).
+  # Prometheus le pide a cada nodo por separado: no pasar por nginx ni por el
+  # Service, que mandarían cada scrape a un nodo distinto.
+  get "/metrics" do
+    conn
+    |> put_resp_content_type("text/plain")
+    |> send_resp(200, Metrics.render())
+  end
 
   # --- Laboratorio: estado del cluster, eventos en vivo, relojes (ver Lab.Router) ---
   forward "/debug", to: LevantarVuelo.Lab.Router
@@ -204,6 +216,38 @@ defmodule LevantarVuelo.Router do
       # Sin quórum, o un nodo que no contesta: falla transitoria
       {:error, reason} ->
         error_response(conn, reason)
+    end
+  end
+
+  # La ruta normalizada sale de conn.private.plug_route, que Plug.Router pone
+  # en :match como {"/flights/:id", fun}: los ids quedan como placeholder y la
+  # cantidad de series no crece con los datos. Una ruta desconocida es "other".
+  #
+  # No se cuentan los pedidos que no son de la API: el scrape de Prometheus,
+  # los chequeos de Kubernetes y el laboratorio (que lee /debug cada segundo).
+  @not_counted ["metrics", "health", "ready", "debug"]
+
+  defp count_request(%Plug.Conn{path_info: [first | _]} = conn, _opts) when first in @not_counted,
+    do: conn
+
+  defp count_request(conn, _opts) do
+    route = normalized_route(conn)
+    start = System.monotonic_time()
+
+    register_before_send(conn, fn conn ->
+      seconds = System.convert_time_unit(System.monotonic_time() - start, :native, :microsecond) / 1_000_000
+      Metrics.inc(:http_requests, method: conn.method, route: route, status: conn.status)
+      Metrics.observe(:http_request_duration, seconds, route: route)
+      conn
+    end)
+  end
+
+  defp normalized_route(conn) do
+    case conn.private[:plug_route] do
+      # `match _` (el 404 de abajo): Plug lo nombra "/*_path"
+      {"/*_path", _fun} -> "other"
+      {route, _fun} -> route
+      nil -> "other"
     end
   end
 

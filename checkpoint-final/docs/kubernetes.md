@@ -33,7 +33,7 @@ Las piezas de Kubernetes (pod, Deployment, Service, probes, PodDisruptionBudget.
 |---|---|---|
 | Cluster de kind | `levantar-vuelo`: control + 3 workers | `levantar-vuelo-raft`: control + 3 workers con `sitio: principal` + 1 worker con `sitio: contingencia` |
 | Puertos | `localhost:4080` | `localhost:4180` (principal) y `localhost:4181` (contingencia) |
-| Imagen | `levantar-vuelo:dev` | `levantar-vuelo-raft:dev` |
+| Imagen | `levantar-vuelo:dev` | `levantar-vuelo-final:dev` |
 | Deployment principal | 3 pods sin disco | 3 pods con `nodeSelector: sitio: principal` y un volumen `emptyDir` en `/data` para el log de Raft |
 | Contingencia | No había | `k8s/app/6-contingencia.yaml`: Deployment de 1 pod (`contingencia@<IP>`) y su Service NodePort |
 | Experimentos | `kubectl` y `docker` | Además, `k8s/contingencia.sh` |
@@ -51,7 +51,7 @@ Que el nombre y los puertos sean otros permite tener los dos clusters a la vez, 
 
 ### Un solo comando
 
-Desde la raíz de `checkpoint-raft`, en Git Bash:
+Desde la raíz de `checkpoint-final`, en Git Bash:
 
 ```bash
 sh k8s/up.sh

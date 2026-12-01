@@ -16,6 +16,9 @@ defmodule LevantarVuelo.Application do
     children =
       cluster_children() ++
         [
+          # Dueño de las tablas de métricas (ver Metrics). Va antes que todo lo
+          # que cuenta: el router y los pedidos a los vuelos.
+          LevantarVuelo.Metrics,
           # Alertas replicadas en todos los nodos con un CRDT (AP): cada nodo tiene
           # su copia y se sincronizan solas. Ver AlertIndex.
           LevantarVuelo.AlertIndex,

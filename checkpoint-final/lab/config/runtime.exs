@@ -3,7 +3,7 @@ import Config
 # Contra qué entorno corre el laboratorio (ver Lab.Config):
 #
 #   LAB_INFRA=kind     (por defecto) el cluster de k8s/up.sh: kubectl + docker
-#   LAB_INFRA=compose  docker compose up de checkpoint-raft: docker
+#   LAB_INFRA=compose  docker compose up de checkpoint-final: docker
 #
 # Las URLs y nombres tienen valores por defecto para cada uno; se pueden pisar
 # con LAB_TARGET, LAB_DR_TARGET, LAB_PORT, KUBE_CONTEXT, COMPOSE_PROJECT y
@@ -26,7 +26,7 @@ if config_env() != :test do
     target: System.get_env("LAB_TARGET", target),
     dr_target: System.get_env("LAB_DR_TARGET", dr_target),
     kube_context: System.get_env("KUBE_CONTEXT", "kind-levantar-vuelo-raft"),
-    compose_project: System.get_env("COMPOSE_PROJECT", "checkpoint-raft"),
+    compose_project: System.get_env("COMPOSE_PROJECT", "checkpoint-final"),
     compose_dir: System.get_env("COMPOSE_DIR", ".."),
     compose_cookie: System.get_env("COMPOSE_COOKIE", "levantar_vuelo_dev"),
     resumen: Path.expand(System.get_env("LAB_RESUMEN", "../../../repaso-arquitecturas-concurrentes.html")),

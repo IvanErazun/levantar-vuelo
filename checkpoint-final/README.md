@@ -1,6 +1,8 @@
-# Checkpoint Raft — Consenso y sitio de contingencia
+# Checkpoint final — Raft, contingencia y monitoreo
 
-Este checkpoint parte de [checkpoint-kubernetes](../checkpoint-kubernetes/) y reemplaza la réplica hecha a mano (Horde, quórum y épocas) por **Raft**, con [`ra`](https://hex.pm/packages/ra), la librería de RabbitMQ. Cada vuelo es un grupo Raft: sus 3 miembros eligen al líder con sus votos, y una venta se confirma cuando la guardó la mayoría.
+La versión que se entrega. Es [checkpoint-raft](../checkpoint-raft/) más **monitoreo con Prometheus y Grafana**: cada nodo expone `GET /metrics`, Prometheus los scrapea y Grafana arranca con un tablero del cluster ya armado. Lo nuevo está en la [sección 1](#1-qué-cambió); el resto del README es el de checkpoint-raft, actualizado.
+
+checkpoint-raft, a su vez, partió de [checkpoint-kubernetes](../checkpoint-kubernetes/) y reemplazó la réplica hecha a mano (Horde, quórum y épocas) por **Raft**, con [`ra`](https://hex.pm/packages/ra), la librería de RabbitMQ. Cada vuelo es un grupo Raft: sus 3 miembros eligen al líder con sus votos, y una venta se confirma cuando la guardó la mayoría.
 
 Además agrega un **sitio de contingencia**: un pod "en otro país" que recibe todos los cambios pero no vota, y que se promueve a mano si se pierde la región principal.
 
@@ -21,6 +23,21 @@ El porqué de cada decisión está en [docs/tradeoffs.md](docs/tradeoffs.md). El
 ---
 
 ## 1. Qué cambió
+
+### Sobre checkpoint-raft: monitoreo
+
+| Qué | Dónde |
+|---|---|
+| `GET /metrics` en cada nodo, en el formato de texto de Prometheus, sin dependencias nuevas | `lib/levantar_vuelo/metrics.ex`, `http/router.ex` |
+| Pedidos HTTP por ruta y código, y su latencia en un **histograma** (para p95) | El router los cuenta al mandar la respuesta |
+| Operaciones sobre vuelos por resultado (`ok`, `unavailable`, `timeout`, `saturated`) | `Flights.local/2`, en el nodo que atiende el vuelo |
+| Raft: miembros por estado, elecciones, término y latencia de commit, atraso de cada copia | Leídos de `ra` (`key_metrics`, contadores de seshat, `members_info`) |
+| Ventas: asientos vendidos y totales, vuelos por estado | **Solo el líder** de cada vuelo los exporta: si no, `sum` contaría tres veces |
+| Prometheus y Grafana en docker compose y en kind, con el tablero "Levantar Vuelo" | `monitoreo/`, `k8s/monitoreo/`, `k8s/monitoreo.sh` |
+
+El `aircraft_type` que pide el enunciado ya venía de checkpoint-raft (el PR de la entrega final lo agregó en los tres checkpoints).
+
+### Sobre checkpoint-kubernetes: Raft y contingencia
 
 | Problema | Antes (checkpoint-kubernetes) | Ahora |
 |---|---|---|
@@ -48,7 +65,7 @@ sh k8s/contingencia.sh estado   # pods de cada sitio y si el enlace está cortad
 sh k8s/down.sh                  # borra el cluster
 ```
 
-El cluster se llama `levantar-vuelo-raft` y usa los puertos 4180 y 4181, así puede convivir con el de `checkpoint-kubernetes`. Ojo con la memoria: necesita unos 2 GB libres en Docker.
+El cluster se sigue llamando `levantar-vuelo-raft` (es el mismo de checkpoint-raft, con la imagen `levantar-vuelo-final:dev`) y usa los puertos 4180 y 4181, así puede convivir con el de `checkpoint-kubernetes`. `up.sh` también levanta Prometheus (localhost:9090) y Grafana (localhost:3000); con `MONITOREO=0 sh k8s/up.sh` no. Ojo con la memoria: necesita unos 2 GB libres en Docker, y 300 MB más con el monitoreo.
 
 Guía, experimentos (matar al líder, cortar el enlace con contingencia, desfasar relojes, declarar el desastre) y qué hacer si algo falla: **[docs/kubernetes.md](docs/kubernetes.md)**.
 
@@ -56,7 +73,19 @@ Guía, experimentos (matar al líder, cortar el enlace con contingencia, desfasa
 
 ```bash
 docker compose up --build       # 3 nodos + contingencia (localhost:4002) + nginx (localhost:4000) + plano de control (4001)
+                                # + Prometheus (localhost:9090) + Grafana (localhost:3000)
 ```
+
+### Monitoreo
+
+```bash
+curl localhost:4180/metrics     # las métricas del nodo que atendió (en compose: localhost:4000)
+```
+
+- **Grafana**, `http://localhost:3000`: entra sin usuario (solo escucha en 127.0.0.1) y abre el tablero **Levantar Vuelo**: nodos arriba, pedidos por código, latencia p95, líderes por nodo, elecciones, atraso de contingencia, ocupación por vuelo, capacidad y memoria.
+- **Prometheus**, `http://localhost:9090`: en *Status → Targets* hay un target por nodo, en dos jobs (`principal` y `contingencia`). Con el enlace cortado, el de contingencia queda en rojo.
+
+Prometheus no pasa por nginx ni por el Service: le pregunta al DNS por las IPs de los nodos (`app` en compose, el Service headless `levantar-vuelo-nodos` en Kubernetes) y scrapea cada una, porque cada nodo exporta solo lo suyo. El tablero se genera con `python3 monitoreo/tablero.py`. Detalle y decisiones: [docs/tradeoffs.md](docs/tradeoffs.md), sección 21.
 
 ### Laboratorio
 
@@ -114,6 +143,7 @@ LevantarVuelo.Supervisor  (one_for_one)
 ├── AlertIndex  (rest_for_one)  alertas
 │   ├── DeltaCrdt                 el mapa de alertas, replicado
 │   └── CrdtNeighbours            le dice al CRDT con qué nodos sincronizar
+├── Metrics                     dueño de las tablas ETS de las métricas
 ├── :pg (scope :avisos)         agenda de oyentes de avisos
 ├── Membership                  suma y saca miembros de los grupos Raft
 └── Bandit + Router             HTTP en el puerto 4000
@@ -159,6 +189,7 @@ lib/levantar_vuelo/
 ├── flight.ex                dominio puro del vuelo (sin cambios)
 ├── flight_machine.ex        máquina de estados de un vuelo para ra (determinista; efectos en el líder)
 ├── flights.ex               API de los vuelos: crear, consultar, reservar, ubicar, borrar; ruteo al grupo
+├── metrics.ex               GET /metrics: contadores e histograma en ETS, Raft y ventas leídos al scrapear
 ├── alert.ex, alert_index.ex alertas en un DeltaCrdt (sin cambios)
 ├── distribucion/
 │   ├── replicas.ex          en qué 3 nodos principales van los miembros (rendezvous hashing)
@@ -171,8 +202,15 @@ lib/levantar_vuelo/
 k8s/
 ├── kind.yaml                5 máquinas: control, 3 principales, 1 de contingencia
 ├── up.sh, down.sh           levantar y borrar todo
+├── monitoreo.sh             Prometheus y Grafana (up.sh lo corre al final)
 ├── contingencia.sh          cortar el enlace, desfasar relojes, desastre, failback
-└── app/                     manifiestos (6-contingencia.yaml es el sitio de contingencia)
+├── app/                     manifiestos (6-contingencia.yaml es el sitio de contingencia)
+└── monitoreo/               manifiestos de Prometheus y Grafana
+monitoreo/
+├── prometheus.yml           config de Prometheus para docker compose
+├── prometheus-k8s.yml       la misma, con los nombres del DNS de Kubernetes
+├── tablero.py               genera el tablero de Grafana
+└── grafana/                 fuente de datos y tablero, que Grafana carga al arrancar
 ```
 
 ---
@@ -272,6 +310,7 @@ mix test --only cluster     # solo los multi-nodo
 | `flights_test.exs` | La API en un nodo: reservas, asientos, cierre por oferta, recuperación del log si se cae el proceso, que buscar un vuelo inexistente no cree átomos, borrar un vuelo con sus datos |
 | `membership_test.exs` | Qué miembro sumar o sacar en cada situación, incluidos los fantasmas y el failback; qué cuenta como reparación pendiente para el pestillo de `/ready` |
 | `lab_test.exs` | Laboratorio: eventos (con la hora del nodo), estado del nodo, `/debug/cluster`, `/debug/clock`, apagado da 404 |
+| `metrics_test.exs` | `/metrics`: rutas normalizadas (sin ids), histograma acumulado, que no cuente el scrape ni el lab, ventas y término exportados por el líder, formato de cada línea, y que contar no falle si se cayó el dueño de las tablas |
 | `cluster_test.exs` | **Multi-nodo** con `:peer`: muere el líder, CP con un nodo, un nodo nuevo reemplaza a uno caído, contingencia copia y no vota, desastre y failback, el laboratorio ve todo el cluster desde un nodo, un pod que arranca ve las reparaciones pendientes, borrar un vuelo con y sin mayoría |
 | `flight_test.exs`, `alert_test.exs`, `notifier_test.exs`, `params_test.exs`, `router_test.exs`, `replicas_test.exs`, `safe_call_test.exs` | Igual que antes |
 
