@@ -48,6 +48,13 @@ paso "Monitoreo 3/3: esperar (la primera vez cada máquina baja las imágenes)"
 $K rollout status deployment/prometheus --timeout=5m
 $K rollout status deployment/grafana --timeout=5m
 
+# Grafana no tiene sonda de listo: el rollout termina antes de que atienda.
+# Se le da hasta 30 s antes de decidir si el puerto está publicado.
+i=0
+until curl -sf -o /dev/null localhost:3000/api/health || [ $i -ge 30 ]; do
+  i=$((i + 1)); sleep 1
+done
+
 echo
 if curl -sf -o /dev/null localhost:3000/api/health; then
   echo "Grafana:    http://localhost:3000  (tablero Levantar Vuelo)"
