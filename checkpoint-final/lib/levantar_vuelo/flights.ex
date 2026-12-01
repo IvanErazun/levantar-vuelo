@@ -131,25 +131,51 @@ defmodule LevantarVuelo.Flights do
   # Alta
   # ---------------------------------------------------------------------------
 
-  # Con menos de la mayoría de `factor` nodos no se crea: el vuelo quedaría
-  # confirmado en un solo nodo (CP, igual que el resto de las escrituras).
+  # Los miembros se eligen entre los nodos que el cluster debería tener (el
+  # DNS), no entre los que este nodo ve, y tienen que estar conectados la
+  # mayoría de los elegidos. Así, en una partición, solo un lado puede crear
+  # el vuelo (ver creation_nodes/3). Sin esa mayoría no se crea: el vuelo
+  # quedaría confirmado en un solo nodo (CP, igual que el resto de las
+  # escrituras).
   defp start(id, flight) do
-    nodes = Replicas.nodes_for(id)
+    case creation_nodes(id, Site.expected_main_nodes(), [node() | Node.list()]) do
+      {:error, :no_quorum} = error -> error
+      {:ok, nodes} -> start_group(id, flight, nodes)
+    end
+  end
 
-    if length(nodes) < majority(Replicas.factor()) do
-      {:error, :no_quorum}
-    else
-      case start_cluster(cluster_name(id), nodes) do
-        {:ok, started, _not_started} ->
-          Events.emit(:flight_created, %{flight: id, members: Enum.map(started, &elem(&1, 1))})
-          started |> run({:command, {:create, flight}}) |> elem(0)
+  @doc false
+  # En qué nodos arrancar el grupo de un vuelo nuevo, o {:error, :no_quorum}.
+  #
+  #   expected:  los nodos principales que el cluster debería tener (el DNS)
+  #   reachable: los nodos conectados a este
+  #
+  # Se eligen los `factor` nodos del hash entre los esperados y se arranca en
+  # los que se alcanzan, si son la mayoría de `factor`. Con 4 nodos partidos
+  # 2 y 2, los dos lados eligen los mismos 3 nodos (el DNS les da la misma
+  # lista) y esos 3 quedan 2 de un lado y 1 del otro: crea un solo lado.
+  # El miembro que falta lo suma Membership cuando vuelve.
+  def creation_nodes(_id, :unknown, _reachable), do: {:error, :no_quorum}
 
-        {:error, :cluster_not_formed} ->
-          {:error, :no_quorum}
+  def creation_nodes(id, expected, reachable) do
+    up = id |> Replicas.nodes_for(expected) |> Enum.filter(&(&1 in reachable))
 
-        {:error, _reason} = error ->
-          error
-      end
+    if length(up) >= majority(Replicas.factor()),
+      do: {:ok, up},
+      else: {:error, :no_quorum}
+  end
+
+  defp start_group(id, flight, nodes) do
+    case start_cluster(cluster_name(id), nodes) do
+      {:ok, started, _not_started} ->
+        Events.emit(:flight_created, %{flight: id, members: Enum.map(started, &elem(&1, 1))})
+        started |> run({:command, {:create, flight}}) |> elem(0)
+
+      {:error, :cluster_not_formed} ->
+        {:error, :no_quorum}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

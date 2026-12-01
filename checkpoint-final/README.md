@@ -35,6 +35,10 @@ El porqué de cada decisión está en [docs/tradeoffs.md](docs/tradeoffs.md). El
 | Ventas: asientos vendidos y totales, vuelos por estado | **Solo el líder** de cada vuelo los exporta: si no, `sum` contaría tres veces |
 | Prometheus y Grafana en docker compose y en kind, con el tablero "Levantar Vuelo" | `monitoreo/`, `k8s/monitoreo/`, `k8s/monitoreo.sh` |
 
+### Sobre checkpoint-raft: el alta en una partición
+
+Con 4 o más nodos partidos 2 y 2, los dos lados podían crear el mismo vuelo (dos grupos Raft) y, al volver la red, uno borraba al otro con sus ventas. Ahora los 3 nodos de un vuelo nuevo se eligen entre los que el cluster **debería** tener según el DNS (`Site.expected_main_nodes/0`), no entre los visibles: los dos lados eligen los mismos 3 y solo uno junta la mayoría. Se prueba con `sh k8s/particion.sh` (ver [docs/tradeoffs.md](docs/tradeoffs.md), sección 22).
+
 El `aircraft_type` que pide el enunciado ya venía de checkpoint-raft (el PR de la entrega final lo agregó en los tres checkpoints).
 
 ### Sobre checkpoint-kubernetes: Raft y contingencia
@@ -204,6 +208,7 @@ k8s/
 ├── up.sh, down.sh           levantar y borrar todo
 ├── monitoreo.sh             Prometheus y Grafana (up.sh lo corre al final)
 ├── contingencia.sh          cortar el enlace, desfasar relojes, desastre, failback
+├── particion.sh             partir la región principal en dos mitades (con 4 pods)
 ├── app/                     manifiestos (6-contingencia.yaml es el sitio de contingencia)
 └── monitoreo/               manifiestos de Prometheus y Grafana
 monitoreo/
@@ -310,6 +315,7 @@ mix test --only cluster     # solo los multi-nodo
 | `flights_test.exs` | La API en un nodo: reservas, asientos, cierre por oferta, recuperación del log si se cae el proceso, que buscar un vuelo inexistente no cree átomos, borrar un vuelo con sus datos |
 | `membership_test.exs` | Qué miembro sumar o sacar en cada situación, incluidos los fantasmas y el failback; qué cuenta como reparación pendiente para el pestillo de `/ready` |
 | `lab_test.exs` | Laboratorio: eventos (con la hora del nodo), estado del nodo, `/debug/cluster`, `/debug/clock`, apagado da 404 |
+| `creation_test.exs` | Dónde se crea un vuelo: con 3 a 6 nodos, en ninguna partición crean los dos lados; nodos esperados desde el DNS |
 | `metrics_test.exs` | `/metrics`: rutas normalizadas (sin ids), histograma acumulado, que no cuente el scrape ni el lab, ventas y término exportados por el líder, formato de cada línea, y que contar no falle si se cayó el dueño de las tablas |
 | `cluster_test.exs` | **Multi-nodo** con `:peer`: muere el líder, CP con un nodo, un nodo nuevo reemplaza a uno caído, contingencia copia y no vota, desastre y failback, el laboratorio ve todo el cluster desde un nodo, un pod que arranca ve las reparaciones pendientes, borrar un vuelo con y sin mayoría |
 | `flight_test.exs`, `alert_test.exs`, `notifier_test.exs`, `params_test.exs`, `router_test.exs`, `replicas_test.exs`, `safe_call_test.exs` | Igual que antes |

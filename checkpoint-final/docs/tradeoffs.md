@@ -1,6 +1,6 @@
 # Decisiones de diseño y tradeoffs — Checkpoint final
 
-> **Checkpoint final** = checkpoint-raft + monitoreo con Prometheus y Grafana (sección 21). Todo lo demás de este documento es el de checkpoint-raft.
+> **Checkpoint final** = checkpoint-raft + monitoreo con Prometheus y Grafana (sección 21) + el alta que no se puede hacer a los dos lados de una partición (sección 22). Todo lo demás de este documento es el de checkpoint-raft.
 
 Este checkpoint parte de `checkpoint-kubernetes` y cambia una sola cosa de fondo: **la réplica de los vuelos ahora es Raft**, con `ra`, la librería de RabbitMQ. Antes la armábamos a mano: Horde elegía en qué nodo vivía cada vuelo y un protocolo propio de quórum con épocas evitaba que dos procesos vendieran el mismo asiento. Ese diseño está documentado en [checkpoint-kubernetes/docs/tradeoffs.md](../../checkpoint-kubernetes/docs/tradeoffs.md), secciones 2 a 6.
 
@@ -512,6 +512,36 @@ A `Seconds_Behind_Master` de MySQL le pasa algo parecido. El experimento está e
 - `levantar_raft_elections_total` suma los contadores de los miembros que viven en el nodo: si se borra un vuelo, baja. Prometheus lo toma como un reinicio del contador, que es lo que hace `rate`.
 - Sin usuario en Grafana: se puede porque el puerto solo escucha en 127.0.0.1.
 - Prometheus guarda 6 h y en memoria: se pierde si se reinicia el pod. Alcanza para una demo, no para un sistema real.
+
+---
+
+## 22. Crear un vuelo: los nodos esperados, no los visibles
+
+**Problema.** Raft protege a cada grupo, pero no impide que haya **dos grupos para el mismo vuelo**. El alta elegía los 3 nodos del vuelo (rendezvous) entre los nodos principales que **este nodo ve**, y pedía que estuvieran 2. Con 4 o más nodos partidos 2 y 2, cada lado ve sus 2, los elige y junta su mayoría: los dos crean su grupo y los dos venden. Al volver la red, `Membership` de cada grupo ve en los nodos del otro un proceso con el mismo nombre y lo borra a la fuerza para sumar su miembro.
+
+Lo comprobamos en kind el 2026-12-01, con 4 pods partidos 2 y 2 (`k8s/particion.sh`), creando los mismos 10 vuelos de los dos lados y comprando un asiento de cada lado:
+
+| | Antes | Con el arreglo |
+|---|---|---|
+| Vuelos creados de los dos lados | **10 de 10** | **0 de 10**: cada vuelo lo creó un solo lado; el otro, 503 |
+| Al curar la partición | 7 vuelos con 1 asiento vendido (se perdió la venta confirmada de un lado) y **3 trabados sin mayoría** | Los 10 con 3 votantes y la venta del lado que lo creó |
+
+**Decisión: elegir entre los nodos que el cluster debería tener.** `Site.expected_main_nodes/0` le pregunta al mismo DNS que usa libcluster (el Service headless en Kubernetes, `app` en docker compose) y arma los nombres de nodo. En una partición el DNS les da a los dos lados la misma lista, así que los dos eligen **los mismos 3 nodos**, y esos 3 quedan repartidos 2 y 1 (o 3 y 0): solo un lado junta la mayoría. El otro contesta 503 `no_quorum`, que es la elección CP de siempre. El miembro que no se alcanzaba lo suma `Membership` cuando vuelve la red.
+
+`Flights.creation_nodes/3` es una función pura: `creation_test.exs` prueba, para 3 a 6 nodos, todas las particiones posibles con 2.000 vuelos cada una, y en ninguna crean los dos lados.
+
+**Si el DNS no contesta, no se crea** (503): sin saber qué nodos debería haber, no hay forma de saber si este lado es la mayoría. Sin DNS configurado (tests, `mix run` local) se usan los nodos conectados, como antes.
+
+**Alternativas descartadas:**
+
+- **Un grupo Raft "catálogo"** donde se registre cada alta antes de crear el vuelo. Es la solución de libro (el consenso decide si el vuelo existe), pero agrega un grupo con su propia membresía y un paso más en cada alta. El DNS ya es una lista de miembros que mantiene Kubernetes, con su propio consenso (etcd).
+- **Contar el quórum sobre la cantidad de réplicas del Deployment.** Habría que leer la API de Kubernetes, y con el autoescalado la cantidad cambia.
+- **No borrar a ciegas en `Membership`** (preguntar si el proceso remoto es de otro grupo antes de borrarlo). Evita perder datos, pero deja dos grupos vivos del mismo vuelo; el arreglo de arriba evita que se creen.
+
+**Costo y límites:**
+
+- Un pod que todavía figura en el DNS pero está muerto (Kubernetes tarda en sacarlo) puede ser uno de los 3 elegidos. Igual alcanza con los otros 2; si faltan 2 de los 3, el alta da 503 hasta que el DNS se actualice.
+- Protege el **alta**. Los vuelos ya creados no tenían el problema: sus miembros están en el log de cada grupo y no dependen de quién se ve.
 
 ---
 
